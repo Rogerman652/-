@@ -1,0 +1,22 @@
+# Private SSH-only deployment. No builds on the game host.
+services:
+  db:
+    image: fishminer-cloud-db:${FM_DB_TAG:?missing database image}
+    restart: unless-stopped
+    mem_limit: 384m
+  api:
+    build: !reset null
+    image: fishminer-cloud-api:${FM_API_TAG:?missing API image}
+    restart: unless-stopped
+    mem_limit: 768m
+    stop_grace_period: 60s
+    environment:
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=50 -XX:ActiveProcessorCount=2"
+      SERVER_SHUTDOWN: graceful
+      SPRINGDOC_API_DOCS_ENABLED: "false"
+      SPRINGDOC_SWAGGER_UI_ENABLED: "false"
+  web:
+    build: !reset null
+    image: fishminer-cloud-web:${FM_WEB_TAG:?missing web image}
+    restart: unless-stopped
+    mem_limit: 96m

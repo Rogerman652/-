@@ -1,0 +1,266 @@
+package com.rogerproject.fishminer.settlement.web;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rogerproject.fishminer.common.web.*;
+import com.rogerproject.fishminer.settlement.application.GameService;
+import io.swagger.v3.oas.annotations.Operation;
+import org.springframework.http.ResponseEntity;
+import org.springframework.util.MultiValueMap;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api")
+public class GameController {
+    private static final String KEY = "Idempotency-Key";
+    private final GameService service;
+
+    public GameController(GameService service) {
+        this.service = service;
+    }
+
+    @PostMapping("/game/sync")
+    @Operation(summary = "同步角色", description = "普通同步传 {}，重连传 resume=true。战斗游标包含 activityId 和 afterEventSeq。")
+    public ResponseEntity<ApiResponse> sync(@RequestBody JsonNode body) {
+        only(body, "resume", "activityId", "afterEventSeq");
+        if (body.has("resume")) bool(body, "resume");
+        if (body.has("activityId") || body.has("afterEventSeq")) {
+            uuid(body, "activityId");
+            numberString(body, "afterEventSeq", true);
+        }
+        return command("game/sync", body, null);
+    }
+
+    @PostMapping("/activities/start")
+    @Operation(summary = "开始或切换活动", description = "传 type 与 targetCode，修炼目标为空。")
+    public ResponseEntity<ApiResponse> start(@RequestBody JsonNode body,
+                                             @RequestHeader(value=KEY, required=false) String key) {
+        target(body);
+        return command("activities/start", body, Api.requestId(key));
+    }
+
+    @PostMapping("/activities/stop")
+    @Operation(summary = "停止指定活动实例")
+    public ResponseEntity<ApiResponse> stop(@RequestBody JsonNode body,
+                                            @RequestHeader(value=KEY, required=false) String key) {
+        only(body, "activityId");
+        uuid(body, "activityId");
+        return command("activities/stop", body, Api.requestId(key));
+    }
+
+    @PostMapping("/activities/default")
+    @Operation(summary = "设置自然结束后的默认活动")
+    public ResponseEntity<ApiResponse> defaults(@RequestBody JsonNode body,
+                                                @RequestHeader(value=KEY, required=false) String key) {
+        only(body, "defaultActivity");
+        if (!body.has("defaultActivity")) throw invalid("defaultActivity");
+        if (!body.get("defaultActivity").isNull()) target(body.get("defaultActivity"));
+        return command("activities/default", body, Api.requestId(key));
+    }
+
+    @GetMapping("/activities/preview")
+    @Operation(summary = "按当前快照预览活动", description = "传 type 和 targetCode，修炼可省略目标。")
+    public ResponseEntity<ApiResponse> preview(@RequestParam MultiValueMap<String,String> params) {
+        ObjectNode args = queryArgs(params);
+        if (!args.has("targetCode")) args.putNull("targetCode");
+        target(args);
+        return Api.ok(service.query(Api.playerId(), "activities/preview", args));
+    }
+
+    @GetMapping("/reports")
+    @Operation(summary = "查询已入账记录", description = "scope 选 offline、current 或 today。")
+    public ResponseEntity<ApiResponse> reports(@RequestParam MultiValueMap<String,String> params) {
+        var args = queryArgs(params);
+        only(args, "scope");
+        oneOf(args, "scope", "offline", "current", "today");
+        return Api.ok(service.query(Api.playerId(), "reports", args));
+    }
+
+    @GetMapping("/inventory")
+    @Operation(summary = "分页查询背包", description = "可选 category、name、page、size。")
+    public ResponseEntity<ApiResponse> inventory(@RequestParam MultiValueMap<String,String> params) {
+        var args = queryArgs(params);
+        only(args, "name", "category", "page", "size");
+        if (args.has("page")) positiveInt(args, "page", Integer.MAX_VALUE);
+        if (args.has("size")) positiveInt(args, "size", 100);
+        return Api.ok(service.query(Api.playerId(), "inventory", args));
+    }
+
+    @GetMapping("/equipment/preview")
+    @Operation(summary = "预览穿戴、卸下或分解", description = "传 stackId、action 和可选 quantity。")
+    public ResponseEntity<ApiResponse> equipment(@RequestParam MultiValueMap<String,String> params) {
+        var args = queryArgs(params);
+        only(args, "stackId", "action", "quantity");
+        uuid(args, "stackId");
+        oneOf(args, "action", "EQUIP", "UNEQUIP", "DISMANTLE");
+        if (!args.has("quantity")) args.put("quantity", "1");
+        numberString(args, "quantity", false);
+        return Api.ok(service.query(Api.playerId(), "equipment/preview", args));
+    }
+
+    @PostMapping("/inventory/use")
+    @Operation(summary = "使用物品")
+    public ResponseEntity<ApiResponse> use(@RequestBody JsonNode body,
+                                           @RequestHeader(value=KEY, required=false) String key) {
+        return changeStack("inventory/use", body, key);
+    }
+
+    @PostMapping("/equipment/dismantle")
+    @Operation(summary = "分解未穿戴装备")
+    public ResponseEntity<ApiResponse> dismantle(@RequestBody JsonNode body,
+                                                 @RequestHeader(value=KEY, required=false) String key) {
+        return changeStack("equipment/dismantle", body, key);
+    }
+
+    @PostMapping("/equipment/equip")
+    @Operation(summary = "穿戴指定槽位")
+    public ResponseEntity<ApiResponse> equip(@RequestBody JsonNode body,
+                                             @RequestHeader(value=KEY, required=false) String key) {
+        return changeSlot("equipment/equip", body, key);
+    }
+
+    @PostMapping("/equipment/unequip")
+    @Operation(summary = "卸下当前实例")
+    public ResponseEntity<ApiResponse> unequip(@RequestBody JsonNode body,
+                                               @RequestHeader(value=KEY, required=false) String key) {
+        return changeSlot("equipment/unequip", body, key);
+    }
+
+    @PostMapping("/breakthrough/preview")
+    @Operation(summary = "预览突破条件", description = "pillCode 可为 null，预览不扣材料。")
+    public ResponseEntity<ApiResponse> breakthrough(@RequestBody JsonNode body) {
+        only(body, "pillCode");
+        if (!body.has("pillCode")) throw invalid("pillCode");
+        if (!body.get("pillCode").isNull()) string(body, "pillCode");
+        return command("breakthrough/preview", body, null);
+    }
+
+    @PostMapping("/breakthrough/confirm")
+    @Operation(summary = "确认一次有效突破尝试")
+    public ResponseEntity<ApiResponse> confirm(@RequestBody JsonNode body,
+                                               @RequestHeader(value=KEY, required=false) String key) {
+        return attempt("breakthrough/confirm", body, key);
+    }
+
+    @PostMapping("/breakthrough/cancel")
+    @Operation(summary = "取消预览")
+    public ResponseEntity<ApiResponse> cancel(@RequestBody JsonNode body,
+                                              @RequestHeader(value=KEY, required=false) String key) {
+        return attempt("breakthrough/cancel", body, key);
+    }
+
+    @PostMapping("/combat/settings")
+    @Operation(summary = "调整回血、回气阈值与缺药策略")
+    public ResponseEntity<ApiResponse> settings(@RequestBody JsonNode body,
+                                                @RequestHeader(value=KEY, required=false) String key) {
+        only(body, "hpThresholdPct", "qiThresholdPct", "stopOnMissing");
+        for (String field : Set.of("hpThresholdPct", "qiThresholdPct")) {
+            var pct = body.path(field);
+            if (!pct.isIntegralNumber() || !pct.canConvertToInt() || pct.asInt() < 0 || pct.asInt() > 99) {
+                throw invalid(field);
+            }
+        }
+        bool(body, "stopOnMissing");
+        return command("combat/settings", body, Api.requestId(key));
+    }
+
+    private ResponseEntity<ApiResponse> changeStack(String action, JsonNode body, String key) {
+        only(body, "stackId", "quantity");
+        uuid(body, "stackId");
+        numberString(body, "quantity", false);
+        return command(action, body, Api.requestId(key));
+    }
+
+    private ResponseEntity<ApiResponse> changeSlot(String action, JsonNode body, String key) {
+        only(body, "stackId", "slot");
+        uuid(body, "stackId");
+        string(body, "slot");
+        return command(action, body, Api.requestId(key));
+    }
+
+    private ResponseEntity<ApiResponse> attempt(String action, JsonNode body, String key) {
+        only(body, "attemptId");
+        uuid(body, "attemptId");
+        return command(action, body, Api.requestId(key));
+    }
+
+    private ResponseEntity<ApiResponse> command(String action, JsonNode body, UUID key) {
+        var result = service.command(Api.playerId(), action, body, key);
+        return Api.result(result.status(), result.code(), result.message(), result.data());
+    }
+
+    private static ObjectNode queryArgs(MultiValueMap<String,String> params) {
+        ObjectNode args = JsonNodeFactory.instance.objectNode();
+        params.forEach((key, values) -> {
+            if (values.size() != 1) throw invalid(key);
+            args.put(key, values.getFirst());
+        });
+        return args;
+    }
+
+    private static void target(JsonNode body) {
+        only(body, "type", "targetCode");
+        oneOf(body, "type", "CULTIVATION", "GATHERING", "CRAFTING", "STUDY", "HUNTING");
+        if ("CULTIVATION".equals(body.path("type").textValue())) {
+            if (!body.path("targetCode").isNull()) throw invalid("targetCode");
+        } else string(body, "targetCode");
+    }
+
+    private static void only(JsonNode args, String... accepted) {
+        if (!args.isObject()) throw invalid("body");
+        Set<String> keys = Set.of(accepted);
+        args.fieldNames().forEachRemaining(key -> {
+            if (!keys.contains(key)) throw invalid(key);
+        });
+    }
+
+    private static void bool(JsonNode args, String key) {
+        if (!args.path(key).isBoolean()) throw invalid(key);
+    }
+
+    private static String string(JsonNode args, String key) {
+        var value = args.path(key);
+        if (!value.isTextual() || value.textValue().isBlank()) throw invalid(key);
+        return value.textValue();
+    }
+
+    private static void uuid(JsonNode args, String key) {
+        var value = string(args, key);
+        try {
+            if (!UUID.fromString(value).toString().equalsIgnoreCase(value)) throw invalid(key);
+        } catch (IllegalArgumentException ex) {
+            throw invalid(key);
+        }
+    }
+
+    private static void oneOf(JsonNode args, String key, String... accepted) {
+        if (!Set.of(accepted).contains(string(args, key))) throw invalid(key);
+    }
+
+    private static void positiveInt(ObjectNode args, String key, int max) {
+        long value = numberString(args, key, false);
+        if (value > max) throw invalid(key);
+        args.put(key, (int) value);
+    }
+
+    private static long numberString(JsonNode args, String key, boolean allowZero) {
+        String value = string(args, key);
+        if (allowZero && value.equals("0")) return 0;
+        if (!value.matches("[1-9][0-9]{0,18}")) throw invalid(key);
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ex) {
+            throw invalid(key);
+        }
+    }
+
+    private static ApiException invalid(String key) {
+        return new ApiException(400, "INVALID_INPUT", "请检查提交内容",
+            Map.of("fields", Map.of(key, "字段无效或格式不正确")));
+    }
+}

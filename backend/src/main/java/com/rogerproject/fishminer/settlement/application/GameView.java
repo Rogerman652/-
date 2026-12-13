@@ -1,0 +1,173 @@
+package com.rogerproject.fishminer.settlement.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.rogerproject.fishminer.settlement.domain.*;
+
+import java.util.*;
+
+/** Explicit projection: a save contains private seeds, attempt fingerprints and ownership IDs. */
+final class GameView {
+    private final GameState state;
+    private final GameEngine engine;
+    private final JsonNode config;
+
+    GameView(GameState state, GameEngine engine, JsonNode config) {
+        engine.initializeProgress(state);
+        this.state = state;
+        this.engine = engine;
+        this.config = config;
+    }
+
+    Map<String,Object> snapshot() {
+        var stage = config.path("stages").get(state.stageIndex);
+        var end = config.path("stages").get(state.stageIndex / 3 * 3 + 2);
+        var monster = config.path("monsters").path("灰狼").deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) monster).put("name", "灰狼");
+        return fields(
+            "characterId", state.characterId, "worldCode", "default", "name", state.name,
+            "stateVersion", Long.toString(state.stateVersion), "settledAtMs", state.settledAtMs,
+            "realm", stage.path("realm").asText(), "stage", stage.path("stage").asText(),
+            "attributes", engine.attributes(state), "talents", state.talents,
+            "equippedMethod", "纳气诀", "equippedSkill", "碎石掌",
+            "tools", state.inventory.stream().filter(i -> i.slot != null && "工具".equals(category(i)))
+                .map(i -> i.itemCode).toList(),
+            "activity", activity(), "defaultActivity", state.defaultActivity, "availableActivities", options(),
+            "skills", levels(state.skills, false, false), "arts", levels(state.arts, true, false),
+            "masteries", levels(state.mastery, false, true), "inventory", inventory(),
+            "reserveCap", Long.toString(end.path("required").asLong() / 5),
+            "failures", state.failures, "buffUntilMs", deadline(state.buffUntilMs),
+            "stopReason", reason(), "monster", monster,
+            "combatSettings", fields("hpThresholdPct", state.hpThresholdPct, "qiThresholdPct", state.qiThresholdPct,
+                "stopOnMissing", state.stopOnMissing, "skillReadyAtMs", deadline(state.skillReadyAtMs),
+                "medicineReadyAtMs", deadline(state.potionReadyAtMs)));
+    }
+
+    private Long deadline(long ms) {
+        return ms > state.settledAtMs ? ms : null;
+    }
+
+    private String reason() {
+        for (var segment : state.segments.reversed()) {
+            if (segment.stopReason != null) return segment.stopReason;
+        }
+        return null;
+    }
+
+    private Map<String,Object> activity() {
+        var a = state.activity;
+        if (a == null) return null;
+        var target = JsonNodeFactory.instance.objectNode().put("type", a.type).put("targetCode", a.targetCode);
+        var preview = engine.execute(state, "activities/preview", target);
+        var combat = "HUNTING".equals(a.type)
+            ? fields("enemyHp", a.enemyHp, "enemyQi", 0, "playerNextAtMs", a.nextPlayerAtMs,
+                "enemyNextAtMs", a.nextEnemyAtMs, "respawnAtMs", deadline(a.respawnAtMs),
+                "kills", Long.toString(a.kills))
+            : null;
+        return fields("activityId", a.activityId, "type", a.type, "targetCode", a.targetCode,
+            "startedAtMs", a.startedAtMs, "progressPpm", a.progress.mul(1_000_000).floor(),
+            "periodMs", preview.getOrDefault("periodMs", 0), "roundNo", Long.toString(a.roundNo),
+            "gains", gains(a.gains), "combat", combat);
+    }
+
+    private List<Map<String,Object>> options() {
+        List<Map<String,Object>> result = new ArrayList<>();
+        result.add(option("CULTIVATION", null, JsonNodeFactory.instance.objectNode()));
+        var groups = Map.of("arts", "STUDY", "gathering", "GATHERING", "recipes", "CRAFTING", "monsters", "HUNTING");
+        for (var name : List.of("arts", "gathering", "recipes", "monsters")) {
+            config.path(name).fields().forEachRemaining(entry ->
+                result.add(option(groups.get(name), entry.getKey(), entry.getValue())));
+        }
+        return result;
+    }
+
+    private Map<String,Object> option(String type, String key, JsonNode definition) {
+        String skill = definition.path("skill").asText("");
+        int level = definition.path("level").asInt(1);
+        boolean unlocked = skill.isEmpty() || state.skills.getOrDefault(skill, new GameState.Progress()).level >= level;
+        return fields("type", type, "targetCode", key, "skill", skill, "level", level,
+            "periodMs", definition.path("periodMs").asLong(), "quantity", definition.path("quantity").asInt(),
+            "inputs", definition.has("inputs") ? definition.get("inputs") : Map.of(),
+            "rareItem", definition.path("rareItem").textValue(), "unlocked", unlocked);
+    }
+
+    private Map<String,Object> levels(Map<String,GameState.Progress> source, boolean art, boolean mastery) {
+        var result = new LinkedHashMap<String,Object>();
+        source.forEach((name, p) -> {
+            boolean gather = mastery ? config.path("gathering").has(name) : name.equals("采药") || name.equals("挖矿");
+            long required = Progression.requiredXp(art, gather, mastery, p.level);
+            var row = fields("level", p.level, "xp", p.xp.decimal(), "requiredXp", Long.toString(required));
+            if (art) {
+                var def = config.path("arts").get(name);
+                int step = def.path("perLevelPpm").asInt();
+                int base = def.path("bonusPpm").asInt(def.path("multiplierPpm").asInt());
+                int current = base + step * (p.level - 1);
+                row.put("effectPpm", current);
+                row.put("nextEffectPpm", required == 0 ? current : current + step);
+                row.put("cost", def.path("cost").asInt());
+                row.put("cooldownMs", def.path("cooldownMs").asLong());
+            }
+            result.put(name, row);
+        });
+        return result;
+    }
+
+    private String category(GameState.Stack item) {
+        return config.path("items").path(item.itemCode).path("category").asText();
+    }
+
+    private List<Map<String,Object>> inventory() {
+        return state.inventory.stream().sorted(Comparator.comparing((GameState.Stack i) -> i.itemCode)
+            .thenComparing(i -> i.stackId)).map(i -> {
+            var def = config.path("items").path(i.itemCode);
+            return fields("stackId", i.stackId, "itemCode", i.itemCode, "name", i.itemCode,
+                "category", category(i), "quantity", Long.toString(i.quantity), "slot", i.slot,
+                "equipSlot", def.path("slot").textValue(), "quality", i.quality, "stat", i.stat,
+                "value", i.stat == null ? def.path("value").asLong() : i.value,
+                "tier", def.path("tier").asInt(), "speedPpm", def.path("speedPpm").asInt(),
+                "successPpm", def.path("successPpm").asInt());
+        }).toList();
+    }
+
+    Map<String,Object> inventoryPage(JsonNode args) {
+        String category = args.path("category").asText(""), name = args.path("name").asText("");
+        int size = args.path("size").asInt(20), page = args.path("page").asInt(1);
+        var rows = inventory().stream()
+            .filter(i -> category.isEmpty() || category.equals(i.get("category")))
+            .filter(i -> i.get("name").toString().contains(name)).toList();
+        int start = (int) Math.min((long) (page - 1) * size, rows.size());
+        return fields("items", rows.subList(start, Math.min(rows.size(), start + size)),
+            "total", rows.size(), "page", page, "size", size);
+    }
+
+    void syncDetails(Map<String,Object> data, JsonNode args, boolean resume) {
+        var a = state.activity;
+        boolean fighting = a != null && "HUNTING".equals(a.type);
+        long latest = fighting ? a.eventSeq : 0;
+        long cursor = args.path("afterEventSeq").asLong(0);
+        boolean reset = resume || !fighting || !a.activityId.toString().equals(args.path("activityId").textValue())
+            || cursor > latest || (cursor < latest && (a.events.isEmpty() || cursor < a.events.getFirst().seq() - 1));
+        data.put("eventSeq", Long.toString(latest));
+        data.put("resetEvents", reset);
+        data.put("events", reset ? List.of() : a.events.stream().filter(e -> e.seq() > cursor)
+            .map(e -> fields("seq", Long.toString(e.seq()), "atMs", e.atMs(), "text", e.message())).toList());
+        Map<String,Fraction> totals = new TreeMap<>();
+        for (var segment : state.segments) {
+            segment.gains.forEach((key, amount) -> totals.merge(key, amount, Fraction::add));
+        }
+        data.put("gains", gains(totals));
+        data.put("stopReason", reason());
+    }
+
+    private static Map<String,String> gains(Map<String,Fraction> values) {
+        var result = new LinkedHashMap<String,String>();
+        values.forEach((key, amount) -> result.put(key, amount.decimal()));
+        return result;
+    }
+
+    private static Map<String,Object> fields(Object... pairs) {
+        var map = new LinkedHashMap<String,Object>();
+        for (int i = 0; i < pairs.length; i += 2) map.put((String) pairs[i], pairs[i + 1]);
+        return map;
+    }
+}

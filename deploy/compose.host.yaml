@@ -1,0 +1,4 @@
+services:
+  db:
+    ports:
+      - "127.0.0.1:${FM_DB_PORT:?select dev or test}:5432"

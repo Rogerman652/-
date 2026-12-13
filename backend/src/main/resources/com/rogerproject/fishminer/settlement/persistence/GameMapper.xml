@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.rogerproject.fishminer.settlement.persistence.GameMapper">
+    <sql id="owner">#{s.worldId}::uuid, #{s.characterId}::uuid</sql>
+    <sql id="owned">(world_id, character_id) = (<include refid="owner"/>)</sql>
+    <sql id="sameCharacter">(world_id, character_id) = (c.world_id, c.character_id)</sql>
+    <sql id="progress">
+        jsonb_build_object('level',level, 'xp',jsonb_build_object('num',xp_num,'den',xp_den))
+    </sql>
+    <sql id="attempt">
+        jsonb_build_object('attemptId',attempt_id,'fingerprint',fingerprint,'pillCode',pill_id,
+                           'seed',seed,'status',status,'result',result)
+    </sql>
+
+    <!-- 等待锁的语句和读取资产的语句分开。读已提交下，后者才可见刚解锁的前一批子表。 -->
+    <select id="lock" resultType="string" flushCache="true">
+        SELECT c.character_id::text FROM game_character c JOIN game_world w USING(world_id)
+        WHERE c.player_id = #{playerId}::uuid AND w.code = 'default' FOR UPDATE OF c
+    </select>
+    <select id="load" resultType="string" flushCache="true">
+        SELECT jsonb_build_object(
+            'format', a.payload->'format',
+            'characterId',c.character_id, 'playerId',c.player_id, 'worldId',c.world_id,
+            'name',c.name, 'stageIndex',c.stage_id::int, 'configVersion',c.config_version,
+            'stateVersion',c.state_version, 'createdAtMs',(extract(epoch FROM c.created_at)*1000)::bigint,
+            'hp',st.hp,'qi',st.qi,'talents',st.talents,
+            'cultivation',jsonb_build_object('num',st.cultivation_num,'den',st.cultivation_den),
+            'reserve',jsonb_build_object('num',st.reserve_num,'den',st.reserve_den),
+            'settledAtMs',(extract(epoch FROM a.settled_at)*1000)::bigint,
+            'catchupTargetAtMs',(extract(epoch FROM a.catchup_target_at)*1000)::bigint,
+            'lastCompletedAtMs',(extract(epoch FROM a.last_completed_at)*1000)::bigint,
+            'offlineFromMs',(extract(epoch FROM a.offline_from_at)*1000)::bigint,
+            'offlineToMs',(extract(epoch FROM a.offline_to_at)*1000)::bigint,
+            'pendingResume',a.pending_resume,
+            'defaultActivity',CASE WHEN a.default_kind IS NOT NULL THEN
+                jsonb_build_object('type',a.default_kind,'targetCode',a.default_target_id) END,
+            'activity',CASE WHEN a.activity_id IS NOT NULL THEN
+                (a.payload - 'format') || jsonb_build_object(
+                    'seed',a.rng_state->'seed','algorithmVersion',a.rng_state->'algorithmVersion',
+                    'type',a.kind, 'targetCode',a.target_id, 'activityId',a.activity_id,
+                    'startedAtMs',(extract(epoch FROM a.started_at)*1000)::bigint,
+                    'progress',jsonb_build_object('num',a.progress_num,'den',a.progress_den),
+                    'roundNo',a.round_no,'eventNo',a.event_no) END,
+            'inventory',COALESCE((SELECT jsonb_agg(attributes || jsonb_build_object(
+                'stackId',stack_id,'itemCode',item_id,'variantKey',variant_key,'slot',slot,'quantity',quantity)
+                ORDER BY item_id, variant_key, stack_id)
+                FROM inventory_stack WHERE <include refid="sameCharacter"/>),'[]'),
+            'skills',COALESCE((SELECT jsonb_object_agg(skill_id,<include refid="progress"/>)
+                FROM skill_progress WHERE <include refid="sameCharacter"/>),'{}'),
+            'mastery',COALESCE((SELECT jsonb_object_agg(target_id,<include refid="progress"/>)
+                FROM mastery WHERE <include refid="sameCharacter"/>),'{}'),
+            'arts',COALESCE((SELECT jsonb_object_agg(art_id,<include refid="progress"/>)
+                FROM character_art WHERE <include refid="sameCharacter"/>),'{}'),
+            'learnedRecipes',COALESCE((SELECT jsonb_agg(recipe_id)
+                FROM learned_recipe WHERE <include refid="sameCharacter"/>),'[]'),
+            'buffUntilMs',COALESCE((SELECT (extract(epoch FROM expires_at)*1000)::bigint
+                FROM active_effect WHERE <include refid="sameCharacter"/> AND effect_id='凝神丹'),0),
+            'hpThresholdPct',p.hp_threshold_pct, 'qiThresholdPct',p.qi_threshold_pct, 'stopOnMissing',p.stop_on_missing,
+            'skillReadyAtMs',(extract(epoch FROM p.skill_ready_at)*1000)::bigint,
+            'potionReadyAtMs',(extract(epoch FROM p.potion_ready_at)*1000)::bigint,
+            'failures',COALESCE((SELECT failures FROM breakthrough_progress
+                WHERE <include refid="sameCharacter"/> AND target_id='斗者'),0),
+            'attempt',(SELECT <include refid="attempt"/> FROM breakthrough_attempt
+                WHERE <include refid="sameCharacter"/> AND target_id='斗者' AND status='PENDING'),
+            'attempts',COALESCE((SELECT jsonb_object_agg(attempt_id,<include refid="attempt"/>)
+                FROM breakthrough_attempt WHERE <include refid="sameCharacter"/> AND status='DONE'),'{}')
+        )::text
+        FROM game_character c
+        JOIN game_world w ON w.world_id=c.world_id
+        JOIN character_stats st ON (st.world_id,st.character_id)=(c.world_id,c.character_id)
+        JOIN activity_state a ON (a.world_id,a.character_id)=(c.world_id,c.character_id)
+        JOIN combat_profile p ON (p.world_id,p.character_id)=(c.world_id,c.character_id)
+        WHERE c.player_id=#{playerId}::uuid AND w.code='default'
+    </select>
+
+    <insert id="insertCharacter">
+        INSERT INTO game_character (world_id,character_id,player_id,name,stage_id,config_version,state_version,created_at)
+        VALUES (<include refid="owner"/>,#{s.playerId}::uuid,#{s.name},#{s.stageIndex}::text,#{s.configVersion},
+                #{s.stateVersion},timestamptz 'epoch' + #{s.createdAtMs} * interval '1 ms')
+    </insert>
+    <update id="updateCharacter">
+        UPDATE game_character SET stage_id=#{s.stageIndex}::text, config_version=#{s.configVersion},
+               state_version=#{s.stateVersion}
+        WHERE <include refid="owned"/> AND player_id=#{s.playerId}::uuid AND state_version=#{s.stateVersion} - 1
+    </update>
+    <insert id="saveStats">
+        INSERT INTO character_stats (world_id,character_id,hp,qi,cultivation_num,cultivation_den,reserve_num,reserve_den,talents)
+        VALUES (<include refid="owner"/>,#{s.hp},#{s.qi},#{s.cultivation.num},#{s.cultivation.den},
+                #{s.reserve.num},#{s.reserve.den},#{talents}::jsonb)
+        ON CONFLICT (world_id,character_id) DO UPDATE SET
+            hp=excluded.hp,qi=excluded.qi,cultivation_num=excluded.cultivation_num,cultivation_den=excluded.cultivation_den,
+            reserve_num=excluded.reserve_num,reserve_den=excluded.reserve_den,talents=excluded.talents
+    </insert>
+    <insert id="saveActivity">
+        INSERT INTO activity_state
+            (world_id,character_id,activity_id,kind,target_id,started_at,progress_num,progress_den,round_no,event_no,
+             rng_state,payload,default_kind,default_target_id,settled_at,catchup_target_at,last_completed_at,
+             offline_from_at,offline_to_at,pending_resume)
+        VALUES (<include refid="owner"/>,
+            <choose>
+                <when test="s.activity != null">
+                    #{s.activity.activityId}::uuid,#{s.activity.type},#{s.activity.targetCode},
+                    timestamptz 'epoch' + #{s.activity.startedAtMs} * interval '1 ms',
+                    #{s.activity.progress.num},#{s.activity.progress.den},#{s.activity.roundNo},#{s.activity.eventNo},
+                    jsonb_build_object('algorithmVersion',#{s.activity.algorithmVersion},'seed',#{s.activity.seed}::text),
+                </when>
+                <otherwise>NULL,'IDLE',NULL,NULL,0,1,0,0,NULL,</otherwise>
+            </choose>
+            #{payload}::jsonb,#{s.defaultActivity.type},#{s.defaultActivity.targetCode},
+            timestamptz 'epoch' + #{s.settledAtMs} * interval '1 ms',
+            timestamptz 'epoch' + #{s.catchupTargetAtMs}::bigint * interval '1 ms',
+            timestamptz 'epoch' + #{s.lastCompletedAtMs} * interval '1 ms',
+            timestamptz 'epoch' + #{s.offlineFromMs}::bigint * interval '1 ms',
+            timestamptz 'epoch' + #{s.offlineToMs}::bigint * interval '1 ms', #{s.pendingResume})
+        ON CONFLICT (world_id,character_id) DO UPDATE SET
+            activity_id=excluded.activity_id,kind=excluded.kind,target_id=excluded.target_id,
+            started_at=excluded.started_at,progress_num=excluded.progress_num,progress_den=excluded.progress_den,
+            round_no=excluded.round_no,event_no=excluded.event_no,rng_state=excluded.rng_state,payload=excluded.payload,
+            default_kind=excluded.default_kind,default_target_id=excluded.default_target_id,settled_at=excluded.settled_at,
+            catchup_target_at=excluded.catchup_target_at,last_completed_at=excluded.last_completed_at,
+            offline_from_at=excluded.offline_from_at,offline_to_at=excluded.offline_to_at,pending_resume=excluded.pending_resume
+    </insert>
+
+    <!-- 在同一事务中先移除耗尽、换槽、移入背包的旧记录，再写入新组合，避免互换装备时撞槽。 -->
+    <delete id="removeOldStacks">
+        DELETE FROM inventory_stack i WHERE <include refid="owned"/>
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(#{items}::jsonb) x
+            WHERE (x->>'stackId')::uuid=i.stack_id AND x->>'slot' IS NOT DISTINCT FROM i.slot
+        )
+    </delete>
+    <insert id="saveStacks">
+        INSERT INTO inventory_stack (world_id,character_id,stack_id,item_id,variant_key,quantity,slot,attributes)
+        SELECT <include refid="owner"/>,(x->>'stackId')::uuid,x->>'itemCode',x->>'variantKey',
+               (x->>'quantity')::bigint,x->>'slot',
+               jsonb_build_object('quality',x->'quality','stat',x->'stat','value',x->'value')
+        FROM jsonb_array_elements(#{items}::jsonb) x
+        ON CONFLICT (stack_id) DO UPDATE SET quantity=excluded.quantity
+        WHERE (inventory_stack.world_id,inventory_stack.character_id,inventory_stack.item_id,inventory_stack.variant_key)
+            = (excluded.world_id,excluded.character_id,excluded.item_id,excluded.variant_key)
+    </insert>
+
+    <sql id="xp">
+        (value->>'level')::integer,(value#>>'{xp,num}')::numeric,(value#>>'{xp,den}')::numeric
+    </sql>
+    <sql id="updateXp">level=excluded.level,xp_num=excluded.xp_num,xp_den=excluded.xp_den</sql>
+    <insert id="saveProgress">
+        WITH skills AS (
+            INSERT INTO skill_progress (world_id,character_id,skill_id,level,xp_num,xp_den)
+            SELECT <include refid="owner"/>, key,<include refid="xp"/> FROM jsonb_each(#{skills}::jsonb)
+            ON CONFLICT (world_id,character_id,skill_id) DO UPDATE SET <include refid="updateXp"/>
+            WHERE (skill_progress.level,skill_progress.xp_num,skill_progress.xp_den)
+                IS DISTINCT FROM (excluded.level,excluded.xp_num,excluded.xp_den)
+        ), targets AS (
+            INSERT INTO mastery (world_id,character_id,target_type,target_id,level,xp_num,xp_den)
+            SELECT <include refid="owner"/>,CASE WHEN key IN ('凝血草','聚灵草','铁矿石') THEN 'GATHERING'
+                       ELSE 'CRAFTING' END, key,<include refid="xp"/> FROM jsonb_each(#{mastery}::jsonb)
+            ON CONFLICT (world_id,character_id,target_type,target_id) DO UPDATE SET <include refid="updateXp"/>
+            WHERE (mastery.level,mastery.xp_num,mastery.xp_den)
+                IS DISTINCT FROM (excluded.level,excluded.xp_num,excluded.xp_den)
+        ), recipes AS (
+            INSERT INTO learned_recipe (world_id,character_id,recipe_id)
+            SELECT <include refid="owner"/>,value FROM jsonb_array_elements_text(#{recipes}::jsonb)
+            ON CONFLICT DO NOTHING
+        )
+        INSERT INTO character_art (world_id,character_id,art_id,slot,level,xp_num,xp_den)
+        SELECT <include refid="owner"/>, key,CASE key WHEN '纳气诀' THEN 'METHOD' ELSE 'SKILL' END,
+               <include refid="xp"/> FROM jsonb_each(#{arts}::jsonb)
+        ON CONFLICT (world_id,character_id,art_id) DO UPDATE SET <include refid="updateXp"/>
+        WHERE (character_art.level,character_art.xp_num,character_art.xp_den)
+            IS DISTINCT FROM (excluded.level,excluded.xp_num,excluded.xp_den)
+    </insert>
+    <insert id="saveCombat">
+        WITH effects AS (
+            <choose>
+                <when test="s.buffUntilMs > 0">
+                    INSERT INTO active_effect (world_id,character_id,effect_id,expires_at)
+                    VALUES (<include refid="owner"/>,'凝神丹',timestamptz 'epoch' + #{s.buffUntilMs} * interval '1 ms')
+                    ON CONFLICT (world_id,character_id,effect_id) DO UPDATE SET expires_at=excluded.expires_at
+                </when>
+                <otherwise>
+                    DELETE FROM active_effect WHERE <include refid="owned"/> AND effect_id='凝神丹'
+                </otherwise>
+            </choose>
+        ), pity AS (
+            INSERT INTO breakthrough_progress (world_id,character_id,target_id,failures)
+            VALUES (<include refid="owner"/>,'斗者',#{s.failures})
+            ON CONFLICT (world_id,character_id,target_id) DO UPDATE SET failures=excluded.failures
+            WHERE breakthrough_progress.failures != excluded.failures
+        )
+        INSERT INTO combat_profile (world_id,character_id,hp_threshold_pct,qi_threshold_pct,stop_on_missing,
+                                    skill_ready_at,potion_ready_at)
+        VALUES (<include refid="owner"/>,#{s.hpThresholdPct},#{s.qiThresholdPct},#{s.stopOnMissing},
+                timestamptz 'epoch' + #{s.skillReadyAtMs} * interval '1 ms',
+                timestamptz 'epoch' + #{s.potionReadyAtMs} * interval '1 ms')
+        ON CONFLICT (world_id,character_id) DO UPDATE SET
+            hp_threshold_pct=excluded.hp_threshold_pct,qi_threshold_pct=excluded.qi_threshold_pct,
+            stop_on_missing=excluded.stop_on_missing,skill_ready_at=excluded.skill_ready_at,
+            potion_ready_at=excluded.potion_ready_at
+    </insert>
+    <insert id="saveAttempt">
+        INSERT INTO breakthrough_attempt (world_id,character_id,attempt_id,target_id,fingerprint,pill_id,seed,status,result)
+        VALUES (<include refid="owner"/>,#{a.attemptId}::uuid,'斗者',#{a.fingerprint},#{a.pillCode},#{a.seed},#{a.status},#{result}::jsonb)
+        ON CONFLICT (world_id,character_id,attempt_id) DO UPDATE SET status=excluded.status,result=excluded.result
+        WHERE breakthrough_attempt.status='PENDING'
+    </insert>
+
+    <insert id="saveRun">
+        INSERT INTO activity_run (world_id,character_id,activity_id,kind,target_id,started_at,ended_at,stop_reason,gains)
+        VALUES (<include refid="owner"/>,#{r.activityId}::uuid,#{r.type},#{r.targetCode},
+                timestamptz 'epoch' + #{r.startedAtMs} * interval '1 ms',
+                CASE WHEN #{r.stopReason}::text IS NOT NULL THEN timestamptz 'epoch' + #{r.toMs} * interval '1 ms' END,
+                #{r.stopReason},#{gains}::jsonb)
+        ON CONFLICT (world_id,character_id,activity_id) DO UPDATE SET
+            ended_at=excluded.ended_at,stop_reason=excluded.stop_reason,gains=excluded.gains
+    </insert>
+    <insert id="appendSegments">
+        INSERT INTO settlement_segment
+            (world_id,character_id,state_version,seq,activity_id,config_version,report_day,started_at,ended_at,stop_reason,gains)
+        SELECT <include refid="owner"/>, #{s.stateVersion},(ordinality-1)::integer,(value->>'activityId')::uuid,
+               value->>'configVersion',(value->>'day')::date,
+               timestamptz 'epoch' + (value->>'fromMs')::bigint * interval '1 ms',
+               timestamptz 'epoch' + (value->>'toMs')::bigint * interval '1 ms',value->>'stopReason',value->'gains'
+        FROM jsonb_array_elements(#{rows}::jsonb) WITH ORDINALITY
+    </insert>
+    <select id="segments" resultType="string">
+        SELECT jsonb_build_object(
+            'activityId',s.activity_id,'type',r.kind,'targetCode',r.target_id,
+            'fromMs',(extract(epoch FROM s.started_at)*1000)::bigint,
+            'toMs',(extract(epoch FROM s.ended_at)*1000)::bigint,
+            'stopReason',s.stop_reason,'gains',s.gains)::text
+        FROM settlement_segment s JOIN activity_run r USING (world_id,character_id,activity_id)
+        WHERE <include refid="owned"/> AND s.state_version &lt;= #{s.stateVersion}
+        <choose>
+            <when test="scope == 'today'">AND s.report_day=#{day}</when>
+            <when test="scope == 'offline'">
+                AND s.ended_at > timestamptz 'epoch' + #{s.offlineFromMs}::bigint * interval '1 ms'
+                AND s.ended_at &lt;= timestamptz 'epoch' + #{s.offlineToMs}::bigint * interval '1 ms'
+            </when>
+            <otherwise>AND s.activity_id=#{s.activity.activityId}::uuid</otherwise>
+        </choose>
+        ORDER BY s.state_version,s.seq
+    </select>
+
+    <select id="operation" resultType="string">
+        SELECT jsonb_build_object(
+            'action',action,'hash',encode(params_hash,'base64'),'status',COALESCE(http_status,202),
+            'code',result->'code','message',result->'message','data',result->'data')::text
+        FROM operation_result WHERE <include refid="owned"/> AND player_id=#{s.playerId}::uuid AND request_id=#{key}::uuid
+    </select>
+    <insert id="recordOperation">
+        INSERT INTO operation_result (world_id,character_id,player_id,request_id,action,params_hash,
+                                      created_at,status,http_status,result,completed_at)
+        VALUES (<include refid="owner"/>,#{s.playerId}::uuid,#{key}::uuid,#{action},#{hash},
+                timestamptz 'epoch' + #{s.settledAtMs} * interval '1 ms',
+                <choose>
+                    <when test="status == 202">'PENDING',NULL,NULL,NULL</when>
+                    <otherwise>'DONE',#{status},#{result}::jsonb,timestamptz 'epoch' + #{s.settledAtMs} * interval '1 ms'</otherwise>
+                </choose>)
+        ON CONFLICT (player_id,world_id,request_id) DO UPDATE SET status=excluded.status,
+            http_status=excluded.http_status,result=excluded.result,completed_at=excluded.completed_at
+        WHERE operation_result.status='PENDING' AND operation_result.character_id=excluded.character_id
+              AND operation_result.action=excluded.action AND operation_result.params_hash=excluded.params_hash
+    </insert>
+</mapper>

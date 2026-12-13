@@ -1,0 +1,240 @@
+package com.rogerproject.fishminer.settlement.domain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.Stack;
+import static com.rogerproject.fishminer.settlement.domain.Rules.*;
+
+/** Inventory, gear and breakthrough checks run on the already settled character. */
+final class Operations {
+    private final Rules r;
+    private final GameState s;
+
+    Operations(Rules r) {
+        this.r = r;
+        s = r.s;
+    }
+
+    private Stack stack(JsonNode args) {
+        String id = args.path("stackId").asText();
+        return s.inventory.stream().filter(st -> st.stackId.toString().equals(id)).findFirst()
+                .orElseThrow(Rules::missing);
+    }
+
+    private long quantity(JsonNode args) {
+        String n = args.path("quantity").asText();
+        if (!n.matches("[1-9][0-9]{0,18}")) throw invalid();
+        try {
+            return Long.parseLong(n);
+        } catch (NumberFormatException e) {
+            throw invalid();
+        }
+    }
+
+    void restore(Stack st) {
+        boolean hp = st.itemCode.equals("回血丹");
+        if (s.potionReadyAtMs > s.settledAtMs) throw rejected("用药冷却中");
+        long max = r.stat(hp ? "maxHp" : "maxQi");
+        long current = hp ? s.hp : s.qi;
+        if (current >= max) throw rejected(hp ? "生命已满" : "斗气已满");
+        long result = Math.min(max, current + r.item(st.itemCode).path("value").asLong());
+        r.remove(st, 1);
+        if (hp) s.hp = result;
+        else s.qi = result;
+        s.potionReadyAtMs = s.settledAtMs + r.c.path("combat").path("cooldownMs").asLong();
+    }
+
+    void use(JsonNode args) {
+        Stack st = stack(args);
+        long n = quantity(args);
+        if (st.slot != null) throw rejected("不能直接使用已装备物品");
+        var item = r.item(st.itemCode);
+        if ("聚灵丹".equals(st.itemCode)) {
+            int decay = Math.max(0, s.stageIndex / 3 + 1 - item.path("tier").asInt());
+            long dose = Math.max(1, item.path("value").asLong() >> decay);
+            Fraction capacity = r.required().sub(s.cultivation);
+            for (int i = s.stageIndex + 1; i / 3 == s.stageIndex / 3; i++) {
+                capacity = capacity.add(new Fraction(r.c.path("stages").get(i).path("required").asLong()));
+            }
+            long limit = capacity.div(dose).floor();
+            if (n > limit) throw new GameRejection("CULTIVATION_OVERFLOW", "修为会溢出",
+                    Map.of("maxUsable", Long.toString(Math.min(st.quantity, limit))));
+            r.remove(st, n);
+            r.cultivation(new Fraction(dose).mul(n), false);
+        } else if ("凝神丹".equals(st.itemCode)) {
+            long duration = item.path("durationMs").asLong();
+            long from = Math.max(s.settledAtMs, s.buffUntilMs);
+            if (n > (Long.MAX_VALUE - from) / duration) throw invalid();
+            r.remove(st, n);
+            s.buffUntilMs = from + n * duration;
+        } else if ("回血丹".equals(st.itemCode) || "回气丹".equals(st.itemCode)) {
+            if (n != 1) throw rejected("恢复丹药每次只能使用一颗");
+            restore(st);
+        } else if (item.has("recipe")) {
+            String recipe = item.path("recipe").asText();
+            if (n != 1 || s.learnedRecipes.contains(recipe)) throw rejected("该配方只可学习一次");
+            r.remove(st, 1);
+            s.learnedRecipes.add(recipe);
+        } else throw rejected("该物品不能直接使用");
+    }
+
+    private void release(Stack worn) {
+        var other = r.stack(worn.itemCode, worn.variantKey);
+        if (other == null) worn.slot = null;
+        else {
+            other.quantity = Math.addExact(other.quantity, 1);
+            s.inventory.remove(worn);
+        }
+    }
+
+    Map<String,Object> gear(JsonNode args, String action, boolean preview) {
+        Stack st = stack(args);
+        JsonNode def = r.item(st.itemCode);
+        String slot = def.path("slot").asText(null);
+        String category = def.path("category").asText();
+        if (slot == null) throw rejected("不是装备或工具");
+        boolean dismantle = action.equals("DISMANTLE");
+        boolean equip = action.equals("EQUIP");
+        if (!dismantle && !equip && !action.equals("UNEQUIP")) throw invalid();
+        if (!preview && !dismantle && !slot.equals(args.path("slot").asText())) throw invalid();
+        long n = dismantle ? quantity(args) : 1;
+        Stack old = r.equipped(slot);
+        if (dismantle) {
+            if (st.slot != null || !"装备".equals(category) || st.quantity < n) throw rejected("仅能分解足量的未穿戴战斗装备");
+        } else if (equip) {
+            if (st.slot != null) throw rejected("已穿戴此装备");
+            if (category.equals("工具") && s.skills.getOrDefault(slot, new Progress()).level < def.path("level").asInt())
+                throw rejected("技能等级不足");
+            if (category.equals("装备") && s.stageIndex / 3 + 1 < def.path("tier").asInt())
+                throw rejected("境界不足");
+        } else if (old != st) throw rejected("穿戴状态已变");
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("stackId", st.stackId);
+        result.put("slot", slot);
+        result.put("before", r.attributes());
+        result.put("after", dismantle ? r.attributes() : r.attributes(old, equip ? st : null));
+        result.put("returns", dismantle ? Map.of("铁矿石", Long.toString(n)) : Map.of());
+        if (preview) return result;
+        if (dismantle) {
+            r.remove(st, n);
+            r.give("铁矿石", n, 0, false);
+        } else if (equip) {
+            Stack wear = new Stack();
+            wear.itemCode = st.itemCode;
+            wear.variantKey = st.variantKey;
+            wear.quality = st.quality;
+            wear.stat = st.stat;
+            wear.value = st.value;
+            wear.slot = slot;
+            wear.quantity = 1;
+            r.remove(st, 1);
+            if (old != null) release(old);
+            s.inventory.add(wear);
+        } else release(old);
+        r.clamp();
+        r.checkEnd();
+        return result;
+    }
+
+    private void archive(String status) {
+        if (s.attempt != null) {
+            s.attempt.status = status;
+            s.attempts.put(s.attempt.attemptId, s.attempt);
+            s.attempt = null;
+        }
+    }
+
+    private GameRejection changed() {
+        return new GameRejection("ATTEMPT_CHANGED", "突破条件已改变，请重新预览");
+    }
+
+    Map<String,Object> breakthrough(String action, JsonNode args) {
+        boolean preview = action.equals("breakthrough/preview");
+        boolean confirm = action.equals("breakthrough/confirm");
+        if (!preview) {
+            if (!confirm && !action.equals("breakthrough/cancel")) throw invalid();
+            UUID id;
+            try { id = UUID.fromString(args.path("attemptId").asText()); }
+            catch (IllegalArgumentException e) { throw invalid(); }
+            Attempt previous = s.attempts.get(id);
+            if (previous != null && previous.status.equals("DONE") && confirm) return previous.result;
+            if (s.attempt == null || !id.equals(s.attempt.attemptId)) throw changed();
+            if (!confirm) {
+                archive("CANCELLED");
+                return Map.of("attemptId", id);
+            }
+        }
+        JsonNode config = r.c.path("breakthrough");
+        String pill = preview ? args.path("pillCode").asText(null) : s.attempt.pillCode;
+        if (pill != null && !config.path("pill").asText().equals(pill)) throw invalid();
+        String material = config.path("item").asText();
+        long quantity = config.path("quantity").asLong();
+        List<Map<String,String>> materials = new ArrayList<>();
+        materials.add(r.material(material, quantity));
+        if (pill != null) materials.add(r.material(pill, 1));
+        var missing = materials.stream().filter(m -> !m.get("shortage").equals("0")).toList();
+        String reason = s.stageIndex > 2 ? "暂未开放后续突破" : s.stageIndex != 2 || !r.full() ? "修为不足"
+                : missing.isEmpty() ? "" : "材料不足";
+        long required = r.c.path("stages").get(2).path("required").asLong();
+        long loss = new Fraction(required * config.path("lossPpm").asLong(), PPM).ceil();
+        int base = config.path("successPpm").asInt();
+        int bonus = pill != null ? r.item(pill).path("value").asInt() : 0;
+        int step = config.path("pityPpm").asInt();
+        int probability = Math.min(PPM, base + bonus + s.failures * step);
+        String fingerprint = String.join("|", s.configVersion, "斗者", material, Long.toString(quantity),
+                String.valueOf(pill), Long.toString(required), Integer.toString(probability), Integer.toString(s.failures));
+        if (!reason.isEmpty() || s.attempt != null && !s.attempt.fingerprint.equals(fingerprint)) archive("INVALID");
+        if (preview) {
+            if (reason.isEmpty() && s.attempt == null) {
+                s.attempt = new Attempt();
+                s.attempt.pillCode = pill;
+                s.attempt.fingerprint = fingerprint;
+                s.attempt.seed = Draw.seed();
+            }
+            Map<String,Object> out = new LinkedHashMap<>();
+            out.put("attemptId", s.attempt == null ? null : s.attempt.attemptId);
+            out.put("targetRealm", "斗者");
+            out.put("pillCode", pill);
+            out.put("successPpm", probability);
+            out.put("basePpm", base);
+            out.put("pityPpm", s.failures * step);
+            out.put("pillPpm", bonus);
+            out.put("loss", Long.toString(loss));
+            out.put("requiredCultivation", Long.toString(required));
+            out.put("materials", materials);
+            out.put("missing", missing);
+            out.put("available", reason.isEmpty());
+            out.put("reason", reason);
+            return out;
+        }
+        if (s.attempt == null) throw changed();
+        boolean success = probability >= PPM || r.draw.roll(s.attempt.seed, 1, "breakthrough") < probability;
+        r.remove(r.stack(material, ""), quantity);
+        if (pill != null) r.remove(r.stack(pill, ""), 1);
+        Fraction restored = s.reserve;
+        if (success) {
+            s.stageIndex++;
+            s.cultivation = s.reserve;
+            s.reserve = Fraction.ZERO;
+            s.failures = 0;
+            r.clamp();
+        } else {
+            if (restored.compareTo(new Fraction(loss)) > 0) restored = new Fraction(loss);
+            s.cultivation = s.cultivation.sub(new Fraction(loss)).add(restored);
+            s.reserve = s.reserve.sub(restored);
+            s.failures++;
+        }
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("attemptId", s.attempt.attemptId);
+        result.put("success", success);
+        result.put("loss", success ? "0" : Long.toString(loss));
+        result.put("restored", restored.decimal());
+        result.put("nextSuccessPpm", success ? 0 : Math.min(PPM, base + s.failures * step));
+        result.put("materials", materials);
+        s.attempt.result = result;
+        archive("DONE");
+        r.checkEnd();
+        return result;
+    }
+}

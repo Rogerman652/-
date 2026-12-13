@@ -1,0 +1,394 @@
+package com.rogerproject.fishminer.settlement.domain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.Stack;
+import static com.rogerproject.fishminer.settlement.domain.Rules.*;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rogerproject.fishminer.gamedata.GameConfigFiles;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import java.nio.file.Path;
+import static org.junit.jupiter.api.Assertions.*;
+
+class GameEngineTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Draw NO_EXTRA = (seed, n, key) -> 999_999;
+    private ObjectNode config;
+    private GameEngine engine;
+    private GameState s;
+    private Rules rules;
+
+    @BeforeEach void init() {
+        config = (ObjectNode) GameConfigFiles.loadTest(Path.of("../game-config"));
+        reset(NO_EXTRA);
+    }
+
+    void reset(Draw draw) {
+        engine = new GameEngine(new TreeMap<>(Map.<Long,JsonNode>of(0L, config)), () -> 0L, 10_000, draw);
+        s = engine.newGame(0);
+        rules = new Rules(s, config, draw);
+    }
+
+    Map<String,Object> command(String action, Object... args) {
+        var node = JSON.createObjectNode();
+        for (int i=0; i<args.length; i+=2) node.set((String) args[i], JSON.valueToTree(args[i+1]));
+        return engine.execute(s, action, node);
+    }
+
+    void start(String type, String target) { command("activities/start", "type", type, "targetCode", target); }
+    void at(long ms) { assertTrue(engine.advance(s, ms)); }
+    Stack give(String name, int quantity) {
+        rules.give(name, quantity, 0, false);
+        return s.inventory.stream().filter(i -> i.slot == null && i.itemCode.equals(name)).findFirst().orElseThrow();
+    }
+
+    @Test void cultivationExactAndStops() {
+        assertEquals("66", engine.attributes(s).get("cultivationPerMinute"));
+        assertEquals(5, s.inventory.size());
+        start("CULTIVATION", null);
+        for (int i=1; i<=10; i++) at(i * 1000);
+        assertEquals(new Fraction(11), s.cultivation);
+        at(30*60_000);
+        assertEquals(1, s.stageIndex);
+        at(70*60_000);
+        assertEquals(2, s.stageIndex);
+        at(120*60_000);
+        assertEquals(new Fraction(3300), s.cultivation);
+        at(180*60_000);
+        assertEquals(new Fraction(660), s.reserve);
+        assertNull(s.activity);
+        assertEquals(140*60_000, s.segments.get(0).toMs);
+        at(120*60_000);
+        assertEquals(180*60_000, s.settledAtMs);
+    }
+
+    @Test void buffExpiresWithinSegmentAndManualStopStaysIdle() {
+        s.buffUntilMs = 600_000;
+        start("CULTIVATION", null);
+        at(900_000);
+        command("activities/stop", "activityId", s.activity.activityId);
+        at(1_000_000);
+        assertNull(s.activity);
+        assertEquals(new Fraction(1110), s.cultivation);
+    }
+
+    @Test void incompleteRoundSwitchAndOldStop() {
+        start("GATHERING", "凝血草");
+        var old = s.activity.activityId;
+        at(29_999);
+        assertEquals(0, rules.owned("凝血草"));
+        start("GATHERING", "凝血草");
+        assertThrows(GameRejection.class, () -> start("CRAFTING","回血丹"));
+        assertEquals(old, s.activity.activityId);
+        at(30_000);
+        at(30_001);
+        assertEquals(1, rules.owned("凝血草"));
+        start("GATHERING", "聚灵草");
+        assertThrows(GameRejection.class, () -> command("activities/stop","activityId",old));
+        at(60_001);
+        assertEquals(new Fraction(5), s.mastery.get("凝血草").xp);
+        assertEquals(new Fraction(5), s.mastery.get("聚灵草").xp);
+        assertEquals(new Fraction(20), s.skills.get("采药").xp);
+    }
+
+    @Test void offline72HoursAtFixedSpeedAndNoExtra() {
+        start("GATHERING", "凝血草");
+        ((ObjectNode)config.at("/gathering/凝血草")).put("masteryXp", 0);
+        at(72*3600_000L);
+        assertEquals(8640, rules.owned("凝血草"));
+        at(72*3600_000L);
+        assertEquals(8640, rules.owned("凝血草"));
+        assertEquals(8640, s.activity.roundNo);
+    }
+
+    @Test void masterySpeedAndIndependentExtras() {
+        reset((seed,n,k) -> 0);
+        start("GATHERING","凝血草");
+        var p = s.mastery.get("凝血草");
+        p.level = 9;
+        p.xp = new Fraction(Progression.requiredXp(false,true,true,9)-5);
+        at(630_000);
+        assertEquals(22, s.activity.roundNo);
+        assertEquals(44, rules.owned("凝血草"));
+        assertEquals(22, rules.owned("百年凝血草"));
+    }
+
+    @Test void versionBoundariesAndMissingHistory() {
+        for (long time : new long[]{30_000,45_000}) {
+            var changed = config.deepCopy().put("version","v2");
+            ((ObjectNode)changed.at("/gathering/凝血草")).put("periodMs",20_000);
+            engine = new GameEngine(new TreeMap<>(Map.of(0L,config,time,changed)), () -> 0, 100, NO_EXTRA);
+            s = engine.newGame(0);
+            start("GATHERING","凝血草");
+            long end = time==30_000 ? 50_000 : 55_000;
+            at(end-1);
+            assertEquals(1,s.activity.roundNo);
+            at(end);
+            assertEquals(2,s.activity.roundNo);
+            assertEquals(Fraction.ZERO,s.activity.progress);
+            assertThrows(GameRejection.class, () -> new GameEngine(config).advance(s,end+10));
+            assertEquals(end,s.settledAtMs);
+        }
+    }
+
+    @Test void uninterruptedEqualsSplitRestartWithRandom() throws Exception {
+        start("GATHERING","凝血草");
+        var snapshot = JSON.writeValueAsBytes(s);
+        engine = new GameEngine(new TreeMap<>(Map.of(0L,config)), () -> 0, 10000, Draw::sample);
+        at(43_200_000);
+        var baseline = s.activity;
+        s = JSON.readValue(snapshot, GameState.class);
+        var batched = new GameEngine(new TreeMap<>(Map.of(0L,config)), () -> 0, 101, Draw::sample);
+        assertFalse(batched.advance(s,43_200_000));
+        assertThrows(GameRejection.class, () -> command("activities/stop","activityId",s.activity.activityId));
+        do {
+            s = JSON.readValue(JSON.writeValueAsBytes(s),GameState.class);
+            assertEquals(43_200_000L,s.catchupTargetAtMs);
+        } while (!batched.advance(s,50_000_000));
+        assertEquals(43_200_000,s.settledAtMs);
+        assertEquals(baseline.roundNo,s.activity.roundNo);
+        assertEquals(baseline.progress,s.activity.progress);
+        assertEquals(baseline.gains,s.activity.gains);
+        assertEquals(baseline.seed,s.activity.seed);
+        assertEquals(545819, Draw.sample("00".repeat(32),1,"extra"));
+        assertEquals(417260, Draw.sample("00".repeat(32),2,"extra"));
+        assertEquals(152888, Draw.sample("00".repeat(32),3,"extra"));
+    }
+
+    @Test void offlineCraftSavingAndDefault() {
+        for (int saved : new int[]{0,1}) {
+            reset((seed,n,k) -> n==saved && k.equals("saving") ? 0 : 999999);
+            ((ObjectNode)config.at("/recipes/回血丹")).put("savingPpm", 10000);
+            give("凝血草",60);
+            start("CRAFTING","回血丹");
+            at(25*60_000);
+            assertEquals(20+saved,rules.owned("回血丹"));
+            assertEquals(0,rules.owned("凝血草"));
+            assertEquals("CULTIVATION",s.activity.type);
+            assertEquals(new Fraction((5-saved)*66),s.cultivation);
+        }
+    }
+
+    @Test void savingAndFailureIndependent() {
+        ((ObjectNode)config.at("/recipes/回血丹")).put("successPpm",500_000).put("savingPpm",999_999);
+        for (boolean save : List.of(false,true)) for (boolean success : List.of(false,true)) {
+            reset((seed,n,k) -> (k.equals("saving") ? save : success) ? 499999 : 500000);
+            give("凝血草",3);
+            start("CRAFTING","回血丹");
+            at(60_000);
+            assertEquals(save?3:0,rules.owned("凝血草"));
+            assertEquals(success?1:0,rules.owned("回血丹"));
+            assertEquals(new Fraction(success?10:5),s.skills.get("炼丹").xp);
+            assertEquals(new Fraction(5,success?1:2),s.mastery.get("回血丹").xp);
+        }
+    }
+
+    @Test void oreToSwordAcrossActivities() {
+        start("GATHERING","铁矿石");
+        at(180_000);
+        start("CRAFTING","铁锭");
+        at(240_000);
+        start("CRAFTING","铁剑");
+        at(300_000);
+        assertEquals(0,rules.owned("铁矿石"));
+        assertEquals(0,rules.owned("铁锭"));
+        assertEquals(1,s.inventory.stream().filter(i -> i.itemCode.equals("铁剑")).count());
+    }
+
+    @Test void equipPreviewWearDismantleAndStudy() {
+        Stack sword = give("铁剑",3);
+        command("equipment/preview","action","EQUIP","stackId",sword.stackId);
+        assertEquals(3,sword.quantity);
+        command("equipment/equip","slot","武器","stackId",sword.stackId);
+        command("equipment/dismantle","quantity","2","stackId",sword.stackId);
+        assertEquals(2,rules.owned("铁矿石"));
+        assertEquals(17,rules.stat("attack"));
+        assertThrows(GameRejection.class, () -> command("equipment/dismantle","quantity","1","stackId",sword.stackId));
+        start("STUDY","纳气诀");
+        at(30*60_000);
+        assertEquals(3,s.arts.get("纳气诀").level);
+        assertEquals(1,s.arts.get("碎石掌").level);
+        at(451*60_000);
+        assertEquals(10,s.arts.get("纳气诀").level);
+        assertEquals(new Fraction(714,10),s.cultivation);
+    }
+
+    @Test void pillOverflowAndCrossStage() {
+        var st = give("聚灵丹",3);
+        s.cultivation = new Fraction(1979);
+        command("inventory/use","stackId",st.stackId,"quantity","1");
+        assertEquals(1,s.stageIndex);
+        assertEquals(new Fraction(499),s.cultivation);
+        s.stageIndex = 2;
+        s.cultivation = new Fraction(2550);
+        var e = assertThrows(GameRejection.class,()-> command("inventory/use","stackId",st.stackId,"quantity","2"));
+        assertEquals("1",e.data.get("maxUsable"));
+        assertEquals(2,st.quantity);
+    }
+
+    @Test void breakthroughPityReplaysAndStopsAtSecondRealm() {
+        give("凝血草",60);
+        s.stageIndex=2;
+        s.cultivation=new Fraction(3300);
+        s.reserve=new Fraction(100);
+        var cancelled = command("breakthrough/preview").get("attemptId");
+        command("breakthrough/cancel","attemptId",cancelled);
+        assertThrows(GameRejection.class,()-> command("breakthrough/confirm","attemptId",cancelled));
+        for (int i=0;i<3;i++) {
+            s.cultivation=new Fraction(3300);
+            var preview = command("breakthrough/preview");
+            assertEquals(800_000+100_000*i,preview.get("successPpm"));
+            Object id = preview.get("attemptId");
+            var result = command("breakthrough/confirm","attemptId",id);
+            assertEquals(result,command("breakthrough/confirm","attemptId",id));
+            assertEquals(40-20*i,rules.owned("凝血草"));
+            if (i==0) assertEquals(new Fraction(3235),s.cultivation);
+        }
+        assertEquals(3,s.stageIndex);
+        assertEquals(0,s.failures);
+        start("CULTIVATION",null);
+        at(86_400_000);
+        assertEquals(5,s.stageIndex);
+        assertEquals(new Fraction(5082),s.reserve);
+        assertNull(command("breakthrough/preview").get("attemptId"));
+    }
+
+    @Test void firstFightMidnightAndPillIsolation() {
+        long midnight = 16 * 3600_000;
+        at(midnight-6000);
+        start("HUNTING","灰狼");
+        var item = give("聚灵丹",1);
+        at(midnight-6000);
+        command("inventory/use","stackId",item.stackId,"quantity","1");
+        at(midnight);
+        assertEquals(93,s.hp);
+        assertEquals(40,s.qi);
+        assertEquals(new Fraction(502),s.cultivation);
+        assertEquals(new Fraction(2),s.activity.gains.get("修为"));
+        assertEquals(1,rules.owned("魔兽皮"));
+        assertEquals("1970-01-02",s.segments.get(1).day);
+        assertEquals(Fraction.ONE,s.segments.get(1).gains.get("魔兽皮"));
+        assertNull(s.segments.get(0).gains.get("魔兽皮"));
+    }
+
+    @Test void combatDeathAutoPotionAndMissingPotion() {
+        s.hp = 39;
+        give("回血丹",1);
+        start("HUNTING","灰狼");
+        assertEquals(100,s.hp);
+        assertEquals(0,rules.owned("回血丹"));
+        at(600_000);
+        assertEquals("CULTIVATION",s.activity.type);
+        assertTrue(s.segments.get(0).stopReason.contains("缺药"));
+        s.stopOnMissing = false;
+        s.hp = 1;
+        start("HUNTING","灰狼");
+        at(603_000);
+        assertEquals(1,s.hp);
+        assertEquals("CULTIVATION",s.activity.type);
+        assertEquals("战败",s.segments.get(0).stopReason);
+    }
+
+    @Test void changingToolKeepsFractionAndUnequipStopsOnlyThatSkill() {
+        s.skills.get("采药").level = 10;
+        ((ObjectNode)config.at("/items/二阶药锄")).put("speedPpm",500_000);
+        var tool = give("二阶药锄",1);
+        start("GATHERING","凝血草");
+        at(12_000);
+        assertEquals(new Fraction(2,5),s.activity.progress);
+        command("equipment/equip","slot","采药","stackId",tool.stackId);
+        at(20_000);
+        at(24_000);
+        assertEquals(1,rules.owned("凝血草"));
+        at(44_000);
+        assertEquals(2,rules.owned("凝血草"));
+        command("equipment/unequip","slot","采药","stackId",rules.equipped("采药").stackId);
+        assertEquals("CULTIVATION",s.activity.type);
+        assertEquals(1,rules.owned("二阶药锄"));
+        assertEquals(1,rules.owned("药锄"));
+    }
+
+    @Test void maxQualityAndManualLearning() {
+        reset((seed,n,k) -> 0);
+        s.skills.get("炼器").level=20;
+        s.mastery.get("铁剑").level=100;
+        var p = command("activities/preview","type","CRAFTING","targetCode","铁剑");
+        assertEquals(Map.of("普通",0,"优良",780_000,"稀有",200_000,"史诗",18_000,"传说",2_000),p.get("qualityPpm"));
+        give("铁锭",2);
+        start("CRAFTING","铁剑");
+        at(60_000);
+        var sword = s.inventory.stream().filter(i -> i.itemCode.equals("铁剑")).findFirst().orElseThrow();
+        assertEquals("优良",sword.quality);
+        assertEquals(6,sword.value);
+        ((ObjectNode)config.at("/recipes/回血丹")).put("scroll",true);
+        ((ObjectNode)config.get("items")).putObject("测试卷轴").put("recipe","回血丹");
+        var scroll = give("测试卷轴",2);
+        give("凝血草",3);
+        assertThrows(GameRejection.class, () -> start("CRAFTING","回血丹"));
+        command("inventory/use","stackId",scroll.stackId,"quantity","1");
+        assertThrows(GameRejection.class, () -> command("inventory/use","stackId",scroll.stackId,"quantity","1"));
+        assertEquals(1,scroll.quantity);
+        start("CRAFTING","回血丹");
+    }
+
+    @Test void defaultDisabledNoRerollAndFirstAttemptWithAid() {
+        command("activities/default","defaultActivity",null);
+        give("凝血草",3);
+        start("CRAFTING","回血丹");
+        at(25*60_000);
+        assertNull(s.activity);
+        assertEquals(Fraction.ZERO,s.cultivation);
+        assertNull(command("breakthrough/preview").get("attemptId"));
+        give("凝血草",20);
+        give("聚气散",1);
+        start("CULTIVATION",null);
+        at(155*60_000);
+        Object old = command("breakthrough/preview").get("attemptId");
+        assertEquals(old,command("breakthrough/preview").get("attemptId"));
+        Object id = command("breakthrough/preview","pillCode","聚气散").get("attemptId");
+        assertNotEquals(old,id);
+        assertThrows(GameRejection.class,()->command("breakthrough/confirm","attemptId",old));
+        assertEquals(true,command("breakthrough/confirm","attemptId",id).get("success"));
+        assertEquals(0,rules.owned("聚气散"));
+        assertEquals(0,rules.owned("凝血草"));
+        at(165*60_000);
+        assertEquals(new Fraction(1056),s.cultivation);
+    }
+
+    @Test void battleSplitVersusOfflineAndStageGain() throws Exception {
+        s.cultivation=new Fraction(1979);
+        give("回血丹",6);
+        start("HUNTING","灰狼");
+        byte[] data = JSON.writeValueAsBytes(s);
+        at(60_000);
+        assertEquals(1,s.stageIndex);
+        var expected = JSON.valueToTree(s);
+        s = JSON.readValue(data,GameState.class);
+        for (int i=1; i<=60; i++) at(i*1000L);
+        assertEquals(expected.path("activity"),JSON.valueToTree(s).path("activity"));
+        assertEquals(expected.path("hp").asLong(),s.hp);
+        assertEquals(expected.path("qi").asLong(),s.qi);
+        assertEquals(expected.path("cultivation"),JSON.valueToTree(s.cultivation));
+    }
+
+    @Test void oldSaveProgressDoesNotRegrantOrAlterTools() {
+        s.skills.clear();
+        s.mastery.clear();
+        s.inventory.clear();
+        s.skills.put("挖矿",new Progress());
+        s.skills.get("挖矿").level=10;
+        s.skills.get("挖矿").xp=new Fraction(13,2);
+        command("activities/preview","type","GATHERING","targetCode","凝血草");
+        assertEquals(1,s.skills.size());
+        at(1000);
+        assertEquals(5,s.skills.size());
+        assertEquals(10,s.skills.get("挖矿").level);
+        assertEquals(new Fraction(13,2),s.skills.get("挖矿").xp);
+        assertEquals(1,s.mastery.get("凝血草").level);
+        assertTrue(s.inventory.isEmpty());
+    }
+}

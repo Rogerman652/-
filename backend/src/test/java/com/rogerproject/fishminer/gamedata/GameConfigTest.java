@@ -1,0 +1,160 @@
+package com.rogerproject.fishminer.gamedata;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rogerproject.fishminer.common.web.ApiException;
+import com.rogerproject.fishminer.gamedata.persistence.ConfigReleaseMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.env.MockEnvironment;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class GameConfigTest {
+    private static final Path ROOT = Path.of("../game-config");
+    private static final ObjectMapper JSON = new ObjectMapper();
+    @TempDir Path directory;
+
+    @Test
+    void releaseBoundaryAndLookupIsolation() throws IOException {
+        copy("test-v1", 0);
+        copy("next", 45_000);
+        modify("next", "gathering.json", n -> object(n, "/gathering/凝血草").put("periodMs", 20_000));
+        var config = GameConfig.forTests(directory);
+        assertEquals(45_000L, config.nextAfter(44_999));
+        assertNull(config.nextAfter(45_000));
+        assertEquals(30_000, config.at(44_999).at("/gathering/凝血草/periodMs").asInt());
+        assertEquals(20_000, config.at(45_000).at("/gathering/凝血草/periodMs").asInt());
+        ((ObjectNode) config.releases().firstEntry().getValue()).removeAll();
+        assertEquals("test-v1", config.version("test-v1").path("version").asText());
+        assertEquals(503, assertThrows(ApiException.class, () -> config.at(-1)).status());
+        assertEquals("CONFIG_UNAVAILABLE", assertThrows(ApiException.class, () -> config.version("missing")).code());
+    }
+
+    @Test
+    void duplicateTimesAndVersionMismatchRejected() throws IOException {
+        copy("test-v1", 0);
+        copy("next", 0);
+        invalid("重复生效时间");
+        modifyManifest("next", n -> n.put("version", "test-v1"));
+        invalid("目录与版本");
+    }
+
+    @Test
+    void rejectsChangedBytesEvenWhenJsonMeaningDidNotChange() throws IOException {
+        copy("test-v1", 0);
+        Path path = directory.resolve("test-v1/recipes.json");
+        Files.writeString(path, Files.readString(path) + "\n");
+        invalid("摘要不匹配");
+    }
+
+    @Test
+    void authenticatedFileStillNeedsSemanticValidation() throws IOException {
+        copy("test-v1", 0);
+        modify("test-v1", "recipes.json", n -> object(n, "/recipes/铁剑").put("periodMs", 0));
+        invalid("periodMs");
+        modify("test-v1", "recipes.json", n -> {
+            object(n, "/recipes/铁剑").put("periodMs", 60_000);
+            object(n, "/recipes/铁剑/inputs").put("未知材料", 1);
+        });
+        invalid("原料引用");
+        modify("test-v1", "recipes.json", n -> object(n, "/recipes/铁剑/inputs").removeAll().put("铁剑", 1));
+        invalid("不可达");
+    }
+
+    @Test
+    void invalidProbabilityAndInitialEquipmentRejected() throws IOException {
+        copy("test-v1", 0);
+        modify("test-v1", "equipment.json", n -> object(n, "/qualities/0").put("probabilityPpm", 0));
+        invalid("品质概率之和");
+        modify("test-v1", "equipment.json", n -> object(n, "/qualities/0").put("probabilityPpm", 650_000));
+        modify("test-v1", "gathering.json", n -> object(n, "/gathering/凝血草").put("extraPpm", 1_000_001));
+        invalid("extraPpm");
+        modify("test-v1", "character.json", n -> object(n, "/base/tools").put("采药", "二阶药锄"));
+        invalid("初始工具");
+    }
+
+    @Test
+    void testConfigurationCannotBeUsedOutsideTestEnvironments() throws IOException {
+        var environment = new MockEnvironment();
+        environment.setActiveProfiles("prod");
+        assertThrows(IllegalStateException.class,
+                () -> new GameConfig(ROOT.toString(), environment, Clock.systemUTC(), null, null));
+        copy("test-v1", 0);
+        modifyManifest("test-v1", n -> n.put("profile", "prod"));
+        invalid("测试用途");
+    }
+
+    @Test
+    void laterStartCannotRewriteHistoryOrLoseFiles() throws IOException {
+        var history = new MemoryHistory();
+        copy("test-v1", 0);
+        var original = GameConfig.forTests(directory);
+        original.register(history);
+        original.register(history);
+        assertEquals(1, history.entries().size());
+        copy("next", 1000);
+        GameConfig.forTests(directory).register(history);
+        assertEquals(2, history.entries().size());
+        assertThrows(IllegalStateException.class, () -> original.register(history));
+        modify("next", "gathering.json", n -> object(n, "/gathering/凝血草").put("periodMs", 20_000));
+        assertThrows(IllegalStateException.class, () -> GameConfig.forTests(directory).register(history));
+    }
+
+    private static class MemoryHistory implements ConfigReleaseMapper {
+        private final List<Entry> rows = new ArrayList<>();
+        public List<Entry> entries() { return List.copyOf(rows); }
+        public void register(String version, Instant time, byte[] digest) {
+            rows.add(new Entry(version, "test", time.toEpochMilli(), digest));
+        }
+    }
+
+    private void invalid(String message) {
+        var exception = assertThrows(IllegalStateException.class, () -> GameConfig.forTests(directory));
+        assertTrue(exception.getMessage().contains(message), exception::getMessage);
+    }
+
+    private void copy(String version, long timeMs) throws IOException {
+        Path target = Files.createDirectory(directory.resolve(version));
+        try (var files = Files.list(ROOT.resolve("test-v1"))) {
+            for (Path original : files.toList()) Files.copy(original, target.resolve(original.getFileName()));
+        }
+        modifyManifest(version, n -> n.put("version", version).put("effectiveAt", Instant.ofEpochMilli(timeMs).toString()));
+    }
+
+    private ObjectNode object(ObjectNode root, String path) {
+        return (ObjectNode) root.at(path);
+    }
+
+    private void modifyManifest(String version, Consumer<ObjectNode> change) throws IOException {
+        Path file = directory.resolve(version).resolve("manifest.json");
+        var manifest = (ObjectNode) JSON.readTree(file.toFile());
+        change.accept(manifest);
+        JSON.writeValue(file.toFile(), manifest);
+    }
+
+    private void modify(String version, String filename, Consumer<ObjectNode> change) throws IOException {
+        Path file = directory.resolve(version).resolve(filename);
+        var node = (ObjectNode) JSON.readTree(file.toFile());
+        change.accept(node);
+        JSON.writeValue(file.toFile(), node);
+        var hash = HexFormat.of().formatHex(GameConfigFiles.digest(Files.readAllBytes(file)));
+        modifyManifest(version, manifest -> {
+            for (var entry : manifest.path("files")) {
+                if (filename.equals(entry.path("path").asText())) {
+                    ((ObjectNode) entry).put("sha256", hash);
+                }
+            }
+        });
+    }
+}

@@ -1,0 +1,55 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useGame } from '../store'
+import type { Item } from '../types'
+import { link } from '../navigation'
+import { percent } from '../format'
+import InkIcon from './InkIcon.vue'
+const stats: Record<string, string> = {
+  attack: '攻击力',
+  defense: '防御力',
+  maxHp: '生命上限',
+  maxQi: '斗气上限',
+}
+const props = defineProps<{ item: Item }>()
+const s = computed(() => useGame().saved!)
+const source = computed(() =>
+  s.value.availableActivities.find(
+    (t) =>
+      t.targetCode === props.item.itemCode ||
+      t.rareItem === props.item.itemCode ||
+      (t.type === 'HUNTING' && props.item.itemCode in s.value.monster.drops),
+  ),
+)
+const purposes = computed(() => s.value.availableActivities.filter((t) => t.inputs[props.item.itemCode]))
+</script>
+<template>
+  <p class="item-detail">
+    <InkIcon :code="item.itemCode" />
+    {{ item.category }} · {{ item.quality || '第 ' + item.tier + ' 阶' }} · 持有 {{ item.quantity }} 件
+  </p>
+  <p v-if="item.stat">{{ stats[item.stat] ?? item.stat }} +{{ item.value }} · {{ item.equipSlot }}</p>
+  <p v-if="item.category === '工具'">
+    {{ item.equipSlot }} · 速度 +{{ percent(item.speedPpm) }}，成功率 +{{ percent(item.successPpm) }}
+  </p>
+  <p v-if="source">
+    来源 · <RouterLink :to="link(source)">{{ source.skill }} {{ source.targetCode }} ↗</RouterLink>
+  </p>
+  <div class="chips" v-if="purposes.length">
+    用途 <RouterLink v-for="t in purposes" :key="t.targetCode!" :to="link(t)">{{ t.targetCode }}</RouterLink>
+  </div>
+  <p v-if="item.itemCode === '聚气散' || item.itemCode === '凝血草'">
+    <RouterLink to="/cultivation">突破斗者 →</RouterLink>
+  </p>
+  <p v-if="['回血丹', '回气丹'].includes(item.itemCode)">
+    每次可使用 1 颗，<RouterLink to="/hunting">设置自动用药 →</RouterLink>
+  </p>
+  <p v-if="item.itemCode === '聚灵丹'">
+    获得 {{ item.value }} 点基础修为，境界提高后收益衰减。若会溢出，整批不会使用。
+  </p>
+  <p v-if="item.itemCode === '凝神丹'">修炼效率提高 {{ percent(item.value) }}，重复使用延长持续时间。</p>
+  <p v-if="item.itemCode === '聚气散'">突破成功率增加 {{ item.value / 10000 }} 个百分点，突破时选用。</p>
+  <p v-if="item.itemCode === '回血丹' || item.itemCode === '回气丹'">
+    恢复 {{ item.value }} 点{{ item.itemCode === '回血丹' ? '生命' : '斗气' }}。
+  </p>
+</template>

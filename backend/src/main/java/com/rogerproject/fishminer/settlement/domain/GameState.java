@@ -1,0 +1,73 @@
+package com.rogerproject.fishminer.settlement.domain;
+
+import java.util.*;
+
+/** Internal aggregate. Never return it to the client (contains private seeds). */
+public final class GameState {
+    public UUID characterId, playerId, worldId;
+    public String name, configVersion;
+    public long stateVersion = 1, createdAtMs, settledAtMs, lastCompletedAtMs;
+    public Long catchupTargetAtMs, offlineFromMs, offlineToMs;
+    public boolean pendingResume;
+    public long hp, qi;
+    public int stageIndex, failures;
+    public Fraction cultivation = Fraction.ZERO, reserve = Fraction.ZERO;
+    public Map<String,Integer> talents = new LinkedHashMap<>();
+    public List<Stack> inventory = new ArrayList<>();
+    public Map<String,Progress> skills = new TreeMap<>(), mastery = new TreeMap<>(), arts = new TreeMap<>();
+    public Set<String> learnedRecipes = new TreeSet<>();
+    public Activity activity;
+    public Target defaultActivity = new Target("CULTIVATION", null);
+    public long buffUntilMs, skillReadyAtMs, potionReadyAtMs;
+    public int hpThresholdPct, qiThresholdPct;
+    public boolean stopOnMissing;
+    public Attempt attempt;
+    public Map<UUID,Attempt> attempts = new LinkedHashMap<>();
+    public transient List<Segment> segments = new ArrayList<>();
+
+    public static final class Stack {
+        public UUID stackId = UUID.randomUUID();
+        public String itemCode, variantKey = "", slot, quality, stat;
+        public long quantity, value;
+    }
+
+    public static final class Progress {
+        public int level = 1;
+        public Fraction xp = Fraction.ZERO;
+    }
+
+    public static class Target {
+        public String type, targetCode;
+        public Target() {}
+        public Target(String type, String targetCode) {
+            this.type = type;
+            this.targetCode = targetCode;
+        }
+    }
+
+    public static final class Activity extends Target {
+        public UUID activityId;
+        public String seed;
+        public int algorithmVersion = 1;
+        public long startedAtMs, roundNo, eventNo;
+        public Fraction progress = Fraction.ZERO;
+        public Map<String,Fraction> gains = new TreeMap<>();
+        public long enemyHp, nextPlayerAtMs, nextEnemyAtMs, respawnAtMs, kills, eventSeq;
+        public List<Event> events = new ArrayList<>();
+    }
+
+    public record Event(long seq, long atMs, String type, String message, long amount) {}
+
+    public static final class Segment extends Target {
+        public String configVersion, stopReason, day;
+        public UUID activityId;
+        public long startedAtMs, fromMs, toMs;
+        public Map<String,Fraction> gains = new TreeMap<>(), total = new TreeMap<>();
+    }
+
+    public static final class Attempt {
+        public UUID attemptId = UUID.randomUUID();
+        public String fingerprint, pillCode, seed, status = "PENDING";
+        public Map<String,Object> result;
+    }
+}

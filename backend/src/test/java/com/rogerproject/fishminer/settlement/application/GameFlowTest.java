@@ -1,0 +1,184 @@
+package com.rogerproject.fishminer.settlement.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rogerproject.fishminer.common.web.ApiException;
+import com.rogerproject.fishminer.common.web.Errors;
+import com.rogerproject.fishminer.gamedata.GameConfig;
+import com.rogerproject.fishminer.settlement.domain.GameState;
+import com.rogerproject.fishminer.settlement.persistence.GameRepository;
+import com.rogerproject.fishminer.settlement.persistence.StoredOperation;
+import com.rogerproject.fishminer.settlement.web.GameController;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** Exercises web, service and domain together. Real row locks are tested separately on PostgreSQL. */
+class GameFlowTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final GameConfig CONFIG = GameConfig.forTests(Path.of("../game-config"));
+    private final UUID player = UUID.randomUUID();
+    private final GameRepository repo = mock(GameRepository.class);
+    private final Clock clock = mock(Clock.class);
+    private final GameService service = new GameService(repo, CONFIG, clock);
+    private final Map<UUID,StoredOperation> history = new HashMap<>();
+    private GameState state;
+    private long now = 1_000_000;
+    private MockMvc mvc;
+
+    @BeforeEach
+    void setUp() {
+        when(clock.millis()).thenAnswer(call -> now);
+        doAnswer(call -> { state = call.getArgument(0); return null; }).when(repo).insert(any());
+        when(repo.find(eq(player), anyBoolean())).thenAnswer(call -> state);
+        when(repo.operation(any(), any())).thenAnswer(call -> history.get((UUID) call.getArgument(1)));
+        doAnswer(call -> {
+            history.put(call.getArgument(1), new StoredOperation(call.getArgument(2), call.getArgument(3),
+                call.getArgument(4), call.getArgument(5), call.getArgument(6), call.getArgument(7)));
+            return null;
+        }).when(repo).recordOperation(any(), any(), any(), any(), anyInt(), any(), any(), any());
+        service.initialize(player, UUID.randomUUID(), UUID.randomUUID(), "青岚", Instant.ofEpochMilli(now));
+        SecurityContextHolder.getContext().setAuthentication(
+            UsernamePasswordAuthenticationToken.authenticated(player, null, List.of()));
+        mvc = MockMvcBuilders.standaloneSetup(new GameController(service)).setControllerAdvice(new Errors()).build();
+    }
+
+    @AfterEach
+    void logout() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private JsonNode call(String path, Object body, UUID key, int expected) throws Exception {
+        var request = post("/api/" + path).contentType("application/json").content(JSON.writeValueAsBytes(body));
+        if (key != null) request.header("Idempotency-Key", key);
+        var response = mvc.perform(request).andExpect(status().is(expected)).andReturn().getResponse();
+        return JSON.readTree(response.getContentAsByteArray());
+    }
+
+    private JsonNode action(String path, Object body) throws Exception {
+        return call(path, body, UUID.randomUUID(), 200).path("data");
+    }
+
+    private JsonNode sync() throws Exception {
+        return call("game/sync", Map.of(), null, 200).path("data");
+    }
+
+    @Test
+    void webToEngineInventoryAndFirstBreakthrough() throws Exception {
+        var initial = JSON.valueToTree(service.snapshot(player));
+        assertEquals(5, initial.path("tools").size());
+        assertEquals("66", initial.at("/attributes/cultivationPerMinute").textValue());
+        assertTrue(initial.path("activity").isNull());
+        assertFalse(initial.has("playerId"));
+        var started = action("activities/start", Map.of("type","GATHERING","targetCode","凝血草"));
+        assertFalse(started.toString().contains("seed"));
+        assertEquals(30_000, started.at("/snapshot/activity/periodMs").asInt());
+        now += 600_000;
+        Map<String,String> training = new HashMap<>();
+        training.put("type","CULTIVATION");
+        training.put("targetCode",null);
+        action("activities/start", training);
+        now += 8_400_000;
+        var ready = sync().path("snapshot");
+        assertEquals("后期", ready.path("stage").asText());
+        assertEquals("660", ready.at("/attributes/reserve").asText());
+        assertTrue(ready.path("activity").isNull());
+        var preview = call("breakthrough/preview", Collections.singletonMap("pillCode", null), null, 200).path("data");
+        assertTrue(preview.path("available").asBoolean());
+        assertEquals(800_000, preview.path("successPpm").asInt());
+        assertEquals("20", preview.at("/materials/0/required").asText());
+        var request = Map.of("attemptId", preview.path("attemptId").asText());
+        long before = herbs();
+        var first = action("breakthrough/confirm", request);
+        var replay = action("breakthrough/confirm", request);
+        assertTrue(first.path("success").isBoolean());
+        assertEquals(first.path("success"), replay.path("success"));
+        assertEquals(before - 20, herbs());
+    }
+
+    private long herbs() {
+        return state.inventory.stream().filter(i -> i.itemCode.equals("凝血草")).mapToLong(i -> i.quantity).sum();
+    }
+
+    @Test
+    void idempotentRejectionKeepsEarningsAndDoesNotRetryWithNewInventory() throws Exception {
+        action("activities/start", Map.of("type","GATHERING","targetCode","凝血草"));
+        now += 30_000;
+        var key = UUID.randomUUID();
+        var request = Map.of("type","CRAFTING","targetCode","回血丹");
+        var failure = call("activities/start", request, key, 422);
+        assertEquals("REQUIREMENT_NOT_MET", failure.path("code").asText());
+        assertTrue(herbs() >= 1);
+        now += 120_000;
+        sync();
+        var replay = call("activities/start", request, key, 422);
+        assertEquals(failure.path("data"), replay.path("data"));
+        assertEquals("GATHERING", state.activity.type);
+        assertEquals("IDEMPOTENCY_CONFLICT", call("activities/start",
+            Map.of("type","CRAFTING","targetCode","铁剑"), key, 409).path("code").asText());
+        action("activities/start", request);
+        assertEquals("CRAFTING", state.activity.type);
+    }
+
+    @Test
+    void resumePreservesOriginalBoundaryAndPendingIntent() throws Exception {
+        action("activities/start", Map.of("type","GATHERING","targetCode","铁矿石"));
+        var from = now;
+        state.pendingResume = true;
+        state.catchupTargetAtMs = now + 60_000;
+        now += 90_000;
+        UUID key = UUID.randomUUID();
+        var stop = Map.of("activityId", state.activity.activityId.toString());
+        var pending = call("activities/stop", stop, key, 202);
+        assertEquals(from + 60_000, pending.at("/data/targetAtMs").asLong());
+        sync();
+        assertEquals(from, state.offlineFromMs);
+        assertEquals(from + 60_000, state.offlineToMs);
+        assertEquals(2, state.activity.roundNo);
+        call("activities/stop", stop, key, 200);
+        assertNull(state.activity);
+        assertEquals(now, state.settledAtMs);
+        assertEquals(200, history.get(key).status());
+        sync();
+        assertEquals(from + 60_000, state.offlineToMs);
+    }
+
+    @Test
+    void invalidCommandsAreRejectedBeforeReadingASave() throws Exception {
+        call("game/sync", Map.of("worldId",UUID.randomUUID()), null, 400);
+        call("activities/start", Map.of("type","GATHERING","targetCode","凝血草"), null, 400);
+        call("inventory/use", Map.of("stackId",UUID.randomUUID(),"quantity",1), UUID.randomUUID(), 400);
+        call("activities/default", Map.of("defaultActivity",Map.of("type","HUNTING","targetCode","灰狼","extra",1)),
+            UUID.randomUUID(), 400);
+        mvc.perform(get("/api/inventory").param("size","101")).andExpect(status().isBadRequest());
+        verify(repo, never()).find(any(), anyBoolean());
+        assertThrows(ApiException.class, () -> service.query(UUID.randomUUID(),"inventory",JSON.createObjectNode()));
+    }
+
+    @Test
+    void combatCursorReturnsOnlyNewEventsAndReconnectDropsOldAnimations() throws Exception {
+        var started = action("activities/start",Map.of("type","HUNTING","targetCode","灰狼"));
+        String id = started.at("/snapshot/activity/activityId").asText();
+        now += 2_000;
+        var events = call("game/sync",Map.of("activityId",id,"afterEventSeq","0"),null,200).path("data");
+        assertFalse(events.path("events").isEmpty());
+        var again = call("game/sync",Map.of("activityId",id,"afterEventSeq",events.path("eventSeq").asText()),null,200);
+        assertTrue(again.at("/data/events").isEmpty());
+        now += 6_000;
+        var resumed = call("game/sync",Map.of("resume",true),null,200);
+        assertTrue(resumed.at("/data/resetEvents").asBoolean());
+        assertTrue(resumed.at("/data/events").isEmpty());
+    }
+}

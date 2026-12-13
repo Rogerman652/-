@@ -1,0 +1,363 @@
+package com.rogerproject.fishminer.settlement.domain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.Stack;
+import static com.rogerproject.fishminer.settlement.domain.Rules.*;
+
+import java.time.Instant;
+import java.time.ZoneId;
+
+/** A single character under a single effective version, scoped to one command/batch. */
+final class Rules {
+    static final int PPM = 1_000_000;
+    final GameState s;
+    final JsonNode c;
+    final Draw draw;
+
+    Rules(GameState s, JsonNode config, Draw draw) {
+        this.s = s;
+        this.c = config;
+        this.draw = draw;
+    }
+
+    static GameRejection invalid() { return new GameRejection("INVALID_INPUT", "参数不合法"); }
+    static GameRejection rejected(String reason) { return new GameRejection("REQUIREMENT_NOT_MET", reason); }
+    static GameRejection missing() { return new GameRejection("RESOURCE_NOT_FOUND", "当前角色下未找到目标"); }
+
+    JsonNode stage() { return c.path("stages").get(s.stageIndex); }
+    JsonNode item(String name) { return c.path("items").path(name); }
+    int talent(String key) { return s.talents.get(key) - 10; }
+    Stack equipped(String slot) {
+        for (var stack : s.inventory) if (slot.equals(stack.slot)) return stack;
+        return null;
+    }
+    Stack stack(String itemCode, String variantKey) {
+        for (Stack st : s.inventory) {
+            if (st.slot == null && itemCode.equals(st.itemCode) && variantKey.equals(st.variantKey)) return st;
+        }
+        return null;
+    }
+
+    long owned(String itemCode) {
+        Stack st = stack(itemCode, "");
+        return st == null ? 0 : st.quantity;
+    }
+
+    void remove(Stack st, long n) {
+        if (st == null || n <= 0 || st.quantity < n) throw rejected("库存不足");
+        st.quantity -= n;
+        if (st.quantity == 0) s.inventory.remove(st);
+    }
+
+    void give(String itemCode, long n, int quality, boolean report) {
+        var def = item(itemCode);
+        var newStack = new Stack();
+        newStack.itemCode = itemCode;
+        if ("装备".equals(def.path("category").asText())) {
+            var q = c.path("qualities").get(quality);
+            newStack.quality = q.path("name").asText();
+            newStack.stat = def.path("stat").asText();
+            newStack.value = def.path("value").asLong() * q.path("multiplierPpm").asLong() / PPM;
+            newStack.variantKey = def.path("tier").asInt() + ":" + newStack.quality + ":" + newStack.stat + ":" + newStack.value;
+        }
+        Stack st = stack(itemCode, newStack.variantKey);
+        if (st == null) {
+            st = newStack;
+            s.inventory.add(st);
+        }
+        st.quantity = Math.addExact(st.quantity, n);
+        if (report) gain(st.quality == null ? itemCode : st.quality + itemCode, new Fraction(n));
+    }
+
+    long stat(String key) { return stat(key, null, null); }
+
+    long stat(String key, Stack omit, Stack wear) {
+        long n = stage().path(key).asLong();
+        for (Stack st : s.inventory) {
+            if (st.slot != null && st != omit && key.equals(st.stat)) n += st.value;
+        }
+        if (wear != null && key.equals(wear.stat)) n += wear.value;
+        if (key.equals("maxHp") || key.equals("defense")) n = n * (100 + talent("根骨")) / 100;
+        return n;
+    }
+
+    void clamp() {
+        s.hp = Math.min(s.hp, stat("maxHp"));
+        s.qi = Math.min(s.qi, stat("maxQi"));
+    }
+
+    Fraction perMinute() {
+        var art = c.path("arts").path("纳气诀");
+        long bonus = art.path("bonusPpm").asLong() + (s.arts.get("纳气诀").level - 1) * art.path("perLevelPpm").asLong();
+        if (s.buffUntilMs > s.settledAtMs) bonus += item("凝神丹").path("value").asLong();
+        return new Fraction(stage().path("rate").asLong() * (PPM + bonus + talent("资质") * 10_000L), PPM);
+    }
+
+    Map<String,Object> attributes() { return attributes(null, null); }
+
+    Map<String,Object> attributes(Stack omit, Stack wear) {
+        Map<String,Object> m = new LinkedHashMap<>();
+        for (var key : List.of("maxHp", "maxQi", "attack", "defense")) m.put(key, stat(key, omit, wear));
+        m.put("hp", Math.min(s.hp, (Long) m.get("maxHp")));
+        m.put("qi", Math.min(s.qi, (Long) m.get("maxQi")));
+        for (var key : List.of("attackIntervalMs", "critChancePpm", "critMultiplierPpm", "dodgePpm"))
+            m.put(key, c.path("base").path(key).asInt());
+        m.put("cultivation", Long.toString(s.cultivation.floor()));
+        m.put("requiredCultivation", stage().path("required").asText());
+        m.put("reserve", Long.toString(s.reserve.floor()));
+        m.put("cultivationPerMinute", perMinute().decimal());
+        return m;
+    }
+
+    Target target(JsonNode args) {
+        Target t = new Target(args.path("type").asText(), args.path("targetCode").asText(null));
+        if (!valid(t)) throw invalid();
+        return t;
+    }
+
+    boolean valid(Target t) {
+        return switch (t.type) {
+            case "CULTIVATION" -> t.targetCode == null;
+            case "GATHERING", "CRAFTING" -> t.targetCode != null && !recipe(t).isMissingNode();
+            case "STUDY" -> t.targetCode != null && s.arts.containsKey(t.targetCode);
+            case "HUNTING" -> t.targetCode != null && c.path("monsters").has(t.targetCode);
+            default -> false;
+        };
+    }
+
+    JsonNode recipe(Target t) {
+        return c.path("GATHERING".equals(t.type) ? "gathering" : "recipes").path(t.targetCode);
+    }
+    boolean periodic(Target t) { return "GATHERING".equals(t.type) || "CRAFTING".equals(t.type); }
+
+    boolean unlocked(Target t) {
+        if (!periodic(t)) return true;
+        var def = recipe(t);
+        return s.skills.getOrDefault(def.path("skill").asText(), new Progress()).level >= def.path("level").asInt()
+                && (!def.path("scroll").asBoolean() || s.learnedRecipes.contains(t.targetCode));
+    }
+
+    boolean same(Target t) {
+        return s.activity != null && t.type.equals(s.activity.type) && Objects.equals(t.targetCode, s.activity.targetCode);
+    }
+
+    Fraction required() { return new Fraction(stage().path("required").asLong()); }
+    Fraction cap() { return required().div(5); }
+    boolean full() { return s.stageIndex % 3 == 2 && s.cultivation.compareTo(required()) >= 0; }
+
+    String reason(Target t) {
+        if (!valid(t)) return "目标已下架";
+        if (!unlocked(t)) return "技能等级或配方尚未解锁";
+        if (periodic(t)) {
+            var def = recipe(t);
+            if (equipped(def.path("skill").asText()) == null) return "缺少工具";
+            var entries = def.path("inputs").fields();
+            while (entries.hasNext()) {
+                var e = entries.next();
+                if (owned(e.getKey()) < e.getValue().asLong()) return "材料不足";
+            }
+        }
+        if (t.type.equals("CULTIVATION") && full() && s.reserve.compareTo(cap()) >= 0) return "储备已满";
+        if (t.type.equals("STUDY") && s.arts.get(t.targetCode).level >= 10) return "参悟已满级";
+        return "";
+    }
+
+    Map<String,String> material(String key, long n) {
+        long amount = owned(key);
+        return Map.of("itemCode", key, "required", Long.toString(n), "owned", Long.toString(amount),
+                "shortage", Long.toString(Math.max(0, n - amount)));
+    }
+
+    Map<String,Object> preview(Target t) {
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("type", t.type);
+        result.put("targetCode", t.targetCode);
+        String reason = reason(t);
+        result.put("available", reason.isEmpty());
+        result.put("reason", reason);
+        List<Map<String,String>> missing = new ArrayList<>();
+        result.put("missing", missing);
+        result.put("maxRounds", null);
+        result.put("periodMs", 0);
+        result.put("successPpm", PPM);
+        result.put("extraPpm", 0);
+        result.put("rarePpm", 0);
+        result.put("savingPpm", 0);
+        result.put("qualityPpm", Map.of());
+        result.put("nextReward", "");
+        result.put("effect", "");
+        if (periodic(t)) new Production(this, t).preview(result, missing);
+        return result;
+    }
+
+    void start(Target t, Activity previous) {
+        Activity a = new Activity();
+        a.type = t.type;
+        a.targetCode = t.targetCode;
+        a.startedAtMs = s.settledAtMs;
+        if (previous == null) {
+            a.activityId = UUID.randomUUID();
+            a.seed = Draw.seed();
+        } else {
+            byte[] bytes = Draw.hash(previous.seed, previous.activityId.toString(), Long.toString(previous.eventNo),
+                    Long.toString(previous.roundNo), Long.toString(s.settledAtMs), a.type, String.valueOf(a.targetCode));
+            a.activityId = UUID.nameUUIDFromBytes(bytes);
+            a.seed = HexFormat.of().formatHex(bytes);
+        }
+        s.activity = a;
+        segment(s.settledAtMs, s.settledAtMs);
+        if ("HUNTING".equals(a.type)) new Combat(this).tick(true);
+    }
+
+    void stop(String cause, boolean auto) {
+        Activity a = s.activity;
+        var def = s.defaultActivity;
+        boolean restart = auto && def != null && !same(def) && reason(def).isEmpty()
+                && !(a.type.equals("HUNTING") && def.type.equals("HUNTING"));
+        segment(s.settledAtMs, s.settledAtMs).stopReason = cause;
+        s.activity = null;
+        if (restart) start(def, a);
+    }
+
+    void checkEnd() {
+        if (s.activity == null) return;
+        String reason = reason(s.activity);
+        if (!reason.isEmpty()) stop(reason, true);
+    }
+
+    Segment segment(long from, long to) {
+        var a = s.activity;
+        var day = Instant.ofEpochMilli(from).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate().toString();
+        Segment last = s.segments.isEmpty() ? null : s.segments.get(s.segments.size() - 1);
+        if (last == null || !last.activityId.equals(a.activityId) || !last.configVersion.equals(s.configVersion)
+                || !last.day.equals(day)) {
+            last = new Segment();
+            last.type = a.type;
+            last.targetCode = a.targetCode;
+            last.activityId = a.activityId;
+            last.startedAtMs = a.startedAtMs;
+            last.day = day;
+            last.configVersion = s.configVersion;
+            last.fromMs = from;
+            last.total.putAll(a.gains);
+            s.segments.add(last);
+        }
+        last.toMs = to;
+        return last;
+    }
+
+    void gain(String key, Fraction amount) {
+        if (amount.num().signum() == 0) return;
+        var seg = s.segments.get(s.segments.size() - 1);
+        seg.gains.merge(key, amount, Fraction::add);
+        seg.total.put(key, s.activity.gains.merge(key, amount, Fraction::add));
+    }
+
+    Fraction studyRate() { return new Fraction(100 + talent("悟性"), 6_000_000); }
+
+    long nextTime(long end) {
+        Activity a = s.activity;
+        if (a == null) return end;
+        Fraction delay;
+        switch (a.type) {
+            case "HUNTING" -> { return new Combat(this).nextTime(end); }
+            case "CULTIVATION" -> delay = (full() ? cap().sub(s.reserve).mul(2) : required().sub(s.cultivation))
+                    .mul(60_000).div(perMinute());
+            case "STUDY" -> {
+                var p = s.arts.get(a.targetCode);
+                delay = new Fraction(Progression.requiredXp(true, false, false, p.level)).sub(p.xp).div(studyRate());
+            }
+            default -> delay = Fraction.ONE.sub(a.progress).mul(new Production(this, a).period());
+        }
+        return Math.min(end, s.settledAtMs + Math.max(1, delay.ceil()));
+    }
+
+    // An entire millisecond is committed together. Fractional time left after a round
+    // uses the new speed and, when necessary, the activity that naturally followed it.
+    int accrue(long end) {
+        long start = s.settledAtMs;
+        Activity a = s.activity;
+        if (a == null) { s.settledAtMs = end; return 1; }
+        segment(start, end);
+        Fraction remaining = new Fraction(end - start);
+        int count = 0;
+        while (s.activity != null && remaining.compareTo(Fraction.ZERO) > 0) {
+            a = s.activity;
+            count++;
+            if (a.type.equals("HUNTING")) break;
+            if (a.type.equals("CULTIVATION")) {
+                Fraction normal = perMinute().div(60_000);
+                Fraction potential = remaining.mul(normal);
+                Fraction accepted = cultivation(potential, true);
+                remaining = potential.sub(accepted).div(normal);
+            } else if (a.type.equals("STUDY")) {
+                var p = s.arts.get(a.targetCode);
+                Fraction xp = remaining.mul(studyRate());
+                Fraction overflow = level(p, xp, true, false, false);
+                gain(a.targetCode + "经验", xp.sub(overflow));
+                remaining = overflow.div(studyRate());
+            } else {
+                var production = new Production(this, a);
+                Fraction duration = production.period();
+                Fraction need = Fraction.ONE.sub(a.progress).mul(duration);
+                if (remaining.compareTo(need) < 0) {
+                    a.progress = a.progress.add(remaining.div(duration));
+                    break;
+                }
+                remaining = remaining.sub(need);
+                a.progress = Fraction.ZERO;
+                a.roundNo++;
+                if (remaining.equals(Fraction.ZERO)) segment(end, end);
+                production.complete();
+            }
+            if (remaining.compareTo(Fraction.ZERO) > 0) {
+                s.settledAtMs = end;
+                checkEnd();
+            }
+        }
+        s.settledAtMs = end;
+        return Math.max(1, count);
+    }
+
+    // Returns the accepted amount in normal cultivation units (two units per reserve point).
+    Fraction cultivation(Fraction amount, boolean training) {
+        Fraction left = amount;
+        while (!full() && left.compareTo(Fraction.ZERO) > 0) {
+            Fraction need = required().sub(s.cultivation);
+            Fraction n = left.compareTo(need) < 0 ? left : need;
+            s.cultivation = s.cultivation.add(n);
+            left = left.sub(n);
+            if (training) gain("修为", n);
+            if (s.stageIndex % 3 < 2 && s.cultivation.equals(required())) {
+                s.stageIndex++;
+                s.cultivation = Fraction.ZERO;
+                clamp();
+            }
+        }
+        if (training && left.compareTo(Fraction.ZERO) > 0) {
+            var need = cap().sub(s.reserve);
+            var n = left.div(2).compareTo(need) < 0 ? left.div(2) : need;
+            s.reserve = s.reserve.add(n);
+            left = left.sub(n.mul(2));
+            gain("储备", n);
+        }
+        return amount.sub(left);
+    }
+
+    static Fraction level(Progress p, Fraction amount, boolean art, boolean gathering, boolean mastery) {
+        p.xp = p.xp.add(amount);
+        while (true) {
+            long n = Progression.requiredXp(art, gathering, mastery, p.level);
+            if (n == 0) {
+                Fraction overflow = p.xp;
+                p.xp = Fraction.ZERO;
+                return overflow;
+            }
+            if (p.xp.compareTo(new Fraction(n)) < 0) return Fraction.ZERO;
+            p.xp = p.xp.sub(new Fraction(n));
+            p.level++;
+        }
+    }
+}

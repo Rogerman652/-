@@ -1,0 +1,171 @@
+package com.rogerproject.fishminer.settlement.domain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.*;
+import com.rogerproject.fishminer.settlement.domain.GameState.Stack;
+import static com.rogerproject.fishminer.settlement.domain.Rules.*;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.function.LongSupplier;
+
+/** Stateless façade. Callers own the character lock, transaction and version increment. */
+public final class GameEngine {
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private final NavigableMap<Long,JsonNode> releases;
+    private final LongSupplier nanoClock;
+    private final int maxEvents;
+    private final Draw draw;
+
+    public GameEngine(JsonNode config) {
+        this(new TreeMap<>(Map.of(Long.MIN_VALUE, config)));
+    }
+
+    public GameEngine(NavigableMap<Long,JsonNode> releases) {
+        this(releases, System::nanoTime, 10_000, Draw::sample);
+    }
+
+    GameEngine(NavigableMap<Long,JsonNode> releases, LongSupplier nanoClock, int maxEvents, Draw draw) {
+        this.releases = new TreeMap<>(releases);
+        this.nanoClock = nanoClock;
+        this.maxEvents = maxEvents;
+        this.draw = draw;
+    }
+
+    private JsonNode at(long time) {
+        var entry = releases.floorEntry(time);
+        if (entry == null) throw unavailable();
+        return entry.getValue();
+    }
+
+    private Rules rules(GameState state) {
+        var config = at(state.settledAtMs);
+        if (!config.path("version").asText().equals(state.configVersion)
+                || state.activity != null && state.activity.algorithmVersion != 1) throw unavailable();
+        return new Rules(state, config, draw);
+    }
+
+    private static GameRejection unavailable() {
+        return new GameRejection("CONFIG_UNAVAILABLE", "缺少历史配置或不支持此存档的随机算法");
+    }
+
+    public GameState newGame(long now) {
+        var s = new GameState();
+        s.createdAtMs = s.settledAtMs = s.lastCompletedAtMs = now;
+        var c = at(now);
+        s.configVersion = c.path("version").asText();
+        c.path("base").path("talents").fields().forEachRemaining(e -> s.talents.put(e.getKey(), e.getValue().asInt()));
+        c.path("base").path("tools").fields().forEachRemaining(e -> {
+            var stack = new Stack();
+            stack.itemCode = e.getValue().asText();
+            stack.quantity = 1;
+            stack.slot = e.getKey();
+            s.inventory.add(stack);
+        });
+        c.path("arts").fieldNames().forEachRemaining(name -> s.arts.put(name, new Progress()));
+        initializeProgress(s);
+        var combat = c.path("combat");
+        s.hpThresholdPct = combat.path("hpThresholdPct").asInt();
+        s.qiThresholdPct = combat.path("qiThresholdPct").asInt();
+        s.stopOnMissing = combat.path("stopOnMissing").asBoolean();
+        Rules r = rules(s);
+        s.hp = r.stat("maxHp");
+        s.qi = r.stat("maxQi");
+        return s;
+    }
+
+    public Map<String,Object> attributes(GameState s) { return rules(s).attributes(); }
+
+    /** M1 存档可能缺少成长明细。只补齐缺失的记录，不重置经验或补发工具。 */
+    public void initializeProgress(GameState s) {
+        JsonNode c = rules(s).c;
+        c.path("base").path("tools").fieldNames()
+                .forEachRemaining(k -> s.skills.computeIfAbsent(k, key -> new Progress()));
+        for (String group : List.of("gathering", "recipes")) {
+            c.path(group).fieldNames().forEachRemaining(k -> s.mastery.computeIfAbsent(k, key -> new Progress()));
+        }
+    }
+
+    public boolean advance(GameState s, long now) {
+        Rules r = rules(s);
+        initializeProgress(s);
+        s.segments.clear();
+        if (s.catchupTargetAtMs == null) s.catchupTargetAtMs = Math.max(now, s.settledAtMs);
+        long target = s.catchupTargetAtMs;
+        long started = nanoClock.getAsLong();
+        int count = 0;
+        while (s.settledAtMs < target) {
+            Long nextVersion = releases.higherKey(s.settledAtMs);
+            long end = nextVersion == null ? target : Math.min(target, nextVersion);
+            if (s.buffUntilMs > s.settledAtMs) end = Math.min(end, s.buffUntilMs);
+            if (s.activity != null) {
+                var day = Instant.ofEpochMilli(s.settledAtMs).atZone(SHANGHAI).toLocalDate();
+                end = Math.min(end, day.plusDays(1).atStartOfDay(SHANGHAI).toInstant().toEpochMilli());
+            }
+            end = r.nextTime(end);
+            count += r.accrue(end);
+            if (s.buffUntilMs <= end) s.buffUntilMs = 0;
+            if (nextVersion != null && nextVersion == end) {
+                s.configVersion = at(end).path("version").asText();
+                r = rules(s);
+                initializeProgress(s);
+                r.clamp();
+            }
+            if (s.activity != null && "HUNTING".equals(s.activity.type) && r.valid(s.activity)) {
+                count += new Combat(r).tick(false);
+            }
+            r.checkEnd();
+            if (count >= maxEvents || nanoClock.getAsLong() - started >= 100_000_000L) break;
+        }
+        if (s.settledAtMs == target) s.catchupTargetAtMs = null;
+        return s.catchupTargetAtMs == null;
+    }
+
+    public Map<String,Object> execute(GameState s, String action, JsonNode args) {
+        Rules r = rules(s);
+        if (action.equals("activities/preview")) return r.preview(r.target(args));
+        if (action.equals("equipment/preview")) return new Operations(r).gear(args, args.path("action").asText(), true);
+        if (s.catchupTargetAtMs != null) throw new GameRejection("SETTLING", "仍在结算");
+        if (action.startsWith("breakthrough/")) return new Operations(r).breakthrough(action, args);
+        switch (action) {
+            case "activities/start" -> {
+                Target target = r.target(args);
+                if (!r.same(target)) {
+                    var preview = r.preview(target);
+                    if (!Boolean.TRUE.equals(preview.get("available"))) {
+                        throw new GameRejection("REQUIREMENT_NOT_MET", preview.get("reason").toString(),
+                                Map.of("missing", preview.get("missing")));
+                    }
+                    if (s.activity != null) r.stop("切换活动", false);
+                    r.start(target, null);
+                }
+            }
+            case "activities/stop" -> {
+                if (s.activity == null || !s.activity.activityId.toString().equals(args.path("activityId").asText())) {
+                    throw new GameRejection("ACTIVITY_CHANGED", "活动已改变");
+                }
+                r.stop("主动停止", false);
+            }
+            case "activities/default" -> {
+                var def = args.path("defaultActivity");
+                var target = def.isNull() ? null : r.target(def);
+                if (target != null && !r.unlocked(target)) throw rejected("目标尚未解锁");
+                s.defaultActivity = target;
+            }
+            case "inventory/use" -> new Operations(r).use(args);
+            case "equipment/equip", "equipment/unequip", "equipment/dismantle" -> {
+                return new Operations(r).gear(args, action.substring("equipment/".length()).toUpperCase(Locale.ROOT), false);
+            }
+            case "combat/settings" -> {
+                int hp = args.path("hpThresholdPct").asInt(-1), qi = args.path("qiThresholdPct").asInt(-1);
+                if (hp < 0 || qi < 0 || hp > 99 || qi > 99 || !args.path("stopOnMissing").isBoolean()) throw invalid();
+                s.hpThresholdPct = hp;
+                s.qiThresholdPct = qi;
+                s.stopOnMissing = args.path("stopOnMissing").asBoolean();
+            }
+            default -> throw invalid();
+        }
+        return Map.of();
+    }
+}

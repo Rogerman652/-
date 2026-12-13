@@ -1,0 +1,225 @@
+export interface Session {
+  authenticated: boolean
+  account: string | null
+  csrfToken: string
+  expiresAtMs: number
+}
+export interface Recovery {
+  recoveryCode: string
+  account?: string
+}
+export interface Attributes {
+  hp: number
+  maxHp: number
+  qi: number
+  maxQi: number
+  attack: number
+  defense: number
+  attackIntervalMs: number
+  critChancePpm: number
+  critMultiplierPpm: number
+  dodgePpm: number
+  cultivation: string
+  requiredCultivation: string
+  reserve: string
+  cultivationPerMinute: string
+}
+export type ActivityType = 'CULTIVATION' | 'GATHERING' | 'CRAFTING' | 'STUDY' | 'HUNTING'
+export interface Target {
+  type: ActivityType
+  targetCode: string | null
+}
+export interface Option extends Target {
+  skill: string
+  level: number
+  periodMs: number
+  inputs: Record<string, number>
+  quantity: number
+  rareItem: string | null
+  unlocked: boolean
+}
+export interface Combat {
+  enemyHp: number
+  enemyQi: number
+  playerNextAtMs: number
+  enemyNextAtMs: number
+  respawnAtMs: number | null
+  kills: string
+}
+export interface Settings {
+  hpThresholdPct: number
+  qiThresholdPct: number
+  stopOnMissing: boolean
+  skillReadyAtMs: number | null
+  medicineReadyAtMs: number | null
+}
+export interface BattleEvent {
+  seq: string
+  atMs: number
+  text: string
+}
+export type Gains = Record<string, string>
+export interface Activity extends Target {
+  activityId: string
+  startedAtMs: number
+  progressPpm: number
+  periodMs: number
+  roundNo: string
+  gains: Gains
+  combat: Combat | null
+}
+export interface Level {
+  level: number
+  xp: string
+  requiredXp: string
+}
+export interface Art extends Level {
+  effectPpm: number
+  nextEffectPpm: number
+  cost: number
+  cooldownMs: number
+}
+export interface Item {
+  stackId: string
+  itemCode: string
+  name: string
+  category: string
+  quantity: string
+  slot: string | null
+  equipSlot: string | null
+  quality: string | null
+  stat: string | null
+  value: number
+  tier: number
+  speedPpm: number
+  successPpm: number
+}
+export interface Snapshot {
+  characterId: string
+  worldCode: string
+  name: string
+  stateVersion: string
+  settledAtMs: number
+  realm: string
+  stage: string
+  attributes: Attributes
+  talents: Record<string, number>
+  equippedMethod: string
+  equippedSkill: string
+  tools: string[]
+  activity: Activity | null
+  defaultActivity: Target | null
+  availableActivities: Option[]
+  skills: Record<string, Level>
+  masteries: Record<string, Level>
+  arts: Record<string, Art>
+  inventory: Item[]
+  reserveCap: string
+  failures: number
+  buffUntilMs: number | null
+  stopReason: string | null
+  combatSettings: Settings
+  monster: {
+    name: string
+    map: string
+    hp: number
+    qi: number
+    attack: number
+    defense: number
+    attackIntervalMs: number
+    drops: Record<string, number>
+  }
+}
+export type Scope = 'offline' | 'current' | 'today'
+export interface Report {
+  scope: Scope
+  fromMs: number
+  toMs: number
+  totals: Gains
+  segments: Array<
+    Target & { activityId: string; fromMs: number; toMs: number; stopReason: string | null; gains: Gains }
+  >
+}
+export interface Material {
+  itemCode: string
+  required: string
+  owned: string
+  shortage: string
+}
+export interface Inventory {
+  items: Item[]
+  total: number
+  page: number
+  size: number
+}
+export interface EquipmentPreview {
+  stackId: string
+  slot: string
+  before: Attributes
+  after: Attributes
+  returns: Gains
+}
+export interface Preview extends Target {
+  available: boolean
+  reason: string
+  periodMs: number
+  missing: Material[]
+  maxRounds: string | null
+  successPpm: number
+  extraPpm: number
+  rarePpm: number
+  savingPpm: number
+  qualityPpm: Record<string, number>
+  nextReward: string
+  effect: string
+}
+export interface Updated {
+  snapshot: Snapshot
+}
+export interface Breakthrough extends Updated {
+  attemptId: string | null
+  targetRealm: string
+  pillCode: string | null
+  successPpm: number
+  loss: string
+  requiredCultivation: string
+  missing: Material[]
+  available: boolean
+  reason: string
+  basePpm: number
+  pillPpm: number
+  pityPpm: number
+  materials: Material[]
+}
+export interface Result extends Updated {
+  success: boolean
+  loss: string
+  restored: string
+  nextSuccessPpm: number
+}
+export interface Sync extends Updated {
+  events: BattleEvent[]
+  resetEvents: boolean
+  eventSeq: string
+  offline: Report | null
+  gains: Gains
+  stopReason: string | null
+}
+export interface Failure {
+  fields?: Record<string, string>
+  missing?: Material[]
+  maxUsable?: string
+  snapshot?: Snapshot
+}
+export interface Settling {
+  settledAtMs: number
+  targetAtMs: number
+  stateVersion: string
+}
+export interface Envelope<T> {
+  code: string
+  message: string
+  data: T
+  serverTimeMs: number
+  traceId: string
+}

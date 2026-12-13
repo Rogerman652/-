@@ -1,0 +1,114 @@
+package com.rogerproject.fishminer.common.web;
+
+import io.swagger.v3.oas.models.Components;
+import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.info.Info;
+import io.swagger.v3.oas.models.media.*;
+import io.swagger.v3.oas.models.responses.ApiResponse;
+import io.swagger.v3.oas.models.security.SecurityRequirement;
+import io.swagger.v3.oas.models.security.SecurityScheme;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.springdoc.core.customizers.OpenApiCustomizer;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class ApiDocumentation {
+    @Bean
+    OpenAPI gameApi() {
+        return new OpenAPI().info(new Info().title("斗破放置 · 本地测试").version("0.1")
+                .description("先 GET /api/auth/session，再将 csrfToken 填入授权框。登录成功后更新令牌，Cookie 由同源浏览器管理。"))
+                .components(new Components()
+                    .addSecuritySchemes("session", new SecurityScheme().type(SecurityScheme.Type.APIKEY)
+                            .in(SecurityScheme.In.COOKIE).name("FM_SESSION"))
+                    .addSecuritySchemes("csrf", new SecurityScheme().type(SecurityScheme.Type.APIKEY)
+                            .in(SecurityScheme.In.HEADER).name("X-CSRF-Token")));
+    }
+
+    @Bean
+    OpenApiCustomizer contract() {
+        return api -> api.getPaths().forEach((path, item) -> item.readOperations().forEach(op -> {
+            boolean post = op == item.getPost();
+            if (!path.equals("/api/auth/session")) {
+                var security = new SecurityRequirement().addList("session");
+                if (post) security.addList("csrf");
+                op.addSecurityItem(security);
+            }
+            var data = switch (path) {
+                case "/api/auth/session", "/api/auth/login" -> new ObjectSchema()
+                        .addProperty("authenticated", new BooleanSchema())
+                        .addProperty("account", new StringSchema().nullable(true))
+                        .addProperty("csrfToken", new StringSchema())
+                        .addProperty("expiresAtMs", new IntegerSchema().format("int64"));
+                case "/api/auth/register", "/api/auth/recover" -> new ObjectSchema()
+                        .addProperty("account", new StringSchema()).addProperty("recoveryCode", new StringSchema());
+                case "/api/auth/recovery-code" -> new ObjectSchema().addProperty("recoveryCode", new StringSchema());
+                case "/api/auth/logout" -> new ObjectSchema().nullable(true).description("始终为 null");
+                case "/api/characters/me" -> new ObjectSchema().addProperty("snapshot", snapshot().nullable(true));
+                case "/api/characters" -> new ObjectSchema().addProperty("created", new BooleanSchema())
+                        .addProperty("snapshot", snapshot());
+                default -> null;
+            };
+            var responses = op.getResponses();
+            if (data != null) responses.addApiResponse("200", response("成功", data, null));
+            var errors = new LinkedHashMap<String, String>();
+            errors.put("400", "INVALID_INPUT");
+            errors.put("401", "AUTH_REQUIRED");
+            if (post) errors.put("403", "CSRF_INVALID");
+            if (path.equals("/api/characters")) errors.put("409", "IDEMPOTENCY_CONFLICT");
+            if (path.equals("/api/auth/register")) errors.put("409", "ACCOUNT_TAKEN");
+            if (path.matches("/api/auth/(login|recover|recovery-code)")) errors.put("401", "INVALID_CREDENTIALS");
+            if (path.matches("/api/auth/(login|recover)")) errors.put("409", "ALREADY_SIGNED_IN");
+            errors.put("500", "INTERNAL_ERROR");
+            errors.forEach((status, code) -> responses.addApiResponse(status,
+                    response(code, new ObjectSchema().nullable(true), code)));
+        }));
+    }
+
+    private static Schema<?> snapshot() {
+        var snapshot = new ObjectSchema();
+        for (String key : new String[]{"characterId", "worldCode", "name", "stateVersion", "realm",
+                "stage", "equippedMethod", "equippedSkill"}) snapshot.addProperty(key, new StringSchema());
+        var attributes = new ObjectSchema();
+        for (String key : new String[]{"hp", "maxHp", "qi", "maxQi", "attack", "defense", "attackIntervalMs",
+                "critChancePpm", "critMultiplierPpm", "dodgePpm"}) attributes.addProperty(key, new IntegerSchema());
+        for (String key : new String[]{"cultivation", "requiredCultivation", "reserve", "cultivationPerMinute"}) {
+            attributes.addProperty(key, new StringSchema());
+        }
+        return snapshot.addProperty("attributes", attributes)
+                .addProperty("settledAtMs", new IntegerSchema().format("int64"))
+                .addProperty("talents", new MapSchema().additionalProperties(new IntegerSchema()))
+                .addProperty("tools", new ArraySchema().items(new StringSchema()))
+                .addProperty("activity", new ObjectSchema().nullable(true))
+                .addProperty("defaultActivity", new ObjectSchema().nullable(true))
+                .addProperty("availableActivities", new ArraySchema().items(new ObjectSchema()
+                        .addProperty("type", new StringSchema())
+                        .addProperty("targetCode", new StringSchema().nullable(true))
+                        .addProperty("skill", new StringSchema())
+                        .addProperty("level", new IntegerSchema())
+                        .addProperty("periodMs", new IntegerSchema().format("int64"))
+                        .addProperty("quantity", new IntegerSchema())
+                        .addProperty("inputs", new ObjectSchema())
+                        .addProperty("rareItem", new StringSchema().nullable(true))
+                        .addProperty("unlocked", new BooleanSchema())));
+    }
+
+    private static ApiResponse response(String description, Schema<?> data, String code) {
+        var schema = new ObjectSchema().addProperty("code", new StringSchema())
+                .addProperty("message", new StringSchema()).addProperty("data", data)
+                .addProperty("serverTimeMs", new IntegerSchema().format("int64"))
+                .addProperty("traceId", new UUIDSchema());
+        var media = new MediaType().schema(schema);
+        if (code != null) {
+            var example = new LinkedHashMap<String, Object>();
+            example.put("code", code);
+            example.put("message", "请求处理失败");
+            example.put("data", code.equals("INVALID_INPUT") ? Map.of("fields", Map.of("request", "格式错误")) : null);
+            example.put("serverTimeMs", 1797033600000L);
+            example.put("traceId", "c857a247-935e-43b2-a4d4-e02ed5b2288a");
+            media.example(example);
+        }
+        return new ApiResponse().description(description).content(new Content().addMediaType("application/json", media));
+    }
+}

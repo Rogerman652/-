@@ -1,0 +1,56 @@
+services:
+  api:
+    image: fishminer-api:local
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: UTC
+      SPRING_PROFILES_ACTIVE: dev
+      DB_URL: jdbc:postgresql://db:5432/fishminer_dev
+      DB_USERNAME: fishminer_app
+      DB_PASSWORD: ${FM_APP_SECRET:?run local.ps1 init}
+      DB_MIGRATION_USERNAME: fishminer_migrator
+      DB_MIGRATION_PASSWORD: ${FM_MIGRATION_SECRET:?run local.ps1 init}
+      GAME_CONFIG_DIR: /game-config
+      PUBLIC_ORIGIN: http://localhost:${FM_WEB_PORT:?select demo}
+      CSRF_SECRET: ${FM_CSRF_SECRET:?run local.ps1 init}
+    volumes:
+      - type: bind
+        source: ${FM_GAME_CONFIG:?select configuration}
+        target: /game-config
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Probe a protected read without credentials. A 401 creates no anonymous session.
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080;
+          printf 'GET /api/characters/me HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          read -r status <&3;
+          [[ "$$status" == HTTP/*" 401 "* ]]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+  web:
+    image: fishminer-web:local
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FM_WEB_PORT:?select demo}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 8

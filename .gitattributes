@@ -1,0 +1,3 @@
+# Manifests and configuration files are hashed byte for byte.
+game-config/**/*.json -text
+backend/mvnw text eol=lf

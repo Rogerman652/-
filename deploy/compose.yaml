@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      TZ: UTC
+      POSTGRES_DB: ${FM_DB:?select a local mode}
+      POSTGRES_PASSWORD: ${FM_ADMIN_SECRET:?run local.ps1 init}
+      DB_PASSWORD: ${FM_APP_SECRET:?run local.ps1 init}
+      DB_MIGRATION_PASSWORD: ${FM_MIGRATION_SECRET:?run local.ps1 init}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$DB_PASSWORD" psql -h 127.0.0.1 -U fishminer_app
+          -d "$$POSTGRES_DB" -X -v ON_ERROR_STOP=1 -c "SELECT 1" >/dev/null
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:

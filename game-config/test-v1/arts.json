@@ -1,0 +1,14 @@
+{
+  "arts": {
+    "纳气诀": {
+      "bonusPpm": 100000,
+      "perLevelPpm": 10000
+    },
+    "碎石掌": {
+      "multiplierPpm": 1500000,
+      "perLevelPpm": 50000,
+      "cost": 10,
+      "cooldownMs": 6000
+    }
+  }
+}

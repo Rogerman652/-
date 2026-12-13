@@ -1,0 +1,25 @@
+# Only paired with compose.yaml under a unique local project name.
+services:
+  db:
+    volumes: !override
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+  tests:
+    image: fishminer-check:${FM_CHECK_TAG:?missing test image}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: test
+      DB_URL: jdbc:postgresql://db:5432/fishminer_test
+      DB_USERNAME: fishminer_app
+      DB_PASSWORD: ${FM_APP_SECRET:?}
+      DB_MIGRATION_USERNAME: fishminer_migrator
+      DB_MIGRATION_PASSWORD: ${FM_MIGRATION_SECRET:?}
+      CSRF_SECRET: ${FM_CSRF_SECRET:?}
+      PUBLIC_ORIGIN: http://localhost:5173
+      GAME_CONFIG_DIR: /build/game-config
+    volumes:
+      - ../game-config:/build/game-config:ro
+    command: ["mvn", "--batch-mode", "test"]
