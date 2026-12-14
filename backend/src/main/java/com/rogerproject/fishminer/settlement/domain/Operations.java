@@ -51,6 +51,10 @@ final class Operations {
         if (st.slot != null) throw rejected("不能直接使用已装备物品");
         var item = r.item(st.itemCode);
         if ("聚灵丹".equals(st.itemCode)) {
+            if (r.c.has("growth")) {
+                new Growth(r).take(st, n);
+                return;
+            }
             int decay = Math.max(0, s.stageIndex / 3 + 1 - item.path("tier").asInt());
             long dose = Math.max(1, item.path("value").asLong() >> decay);
             Fraction capacity = r.required().sub(s.cultivation);

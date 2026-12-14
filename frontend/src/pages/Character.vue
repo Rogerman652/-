@@ -62,6 +62,7 @@ const effects: Record<string, string> = {
         </div>
       </dl>
     </div>
+    <small v-if="s.hunt" class="muted">狩猎使用攻击力、防御力与生命上限。攻击速度、暴击和闪避仅供旧版参考。</small>
   </GamePanel>
   <GamePanel title="先天天赋">
     <div class="talents">

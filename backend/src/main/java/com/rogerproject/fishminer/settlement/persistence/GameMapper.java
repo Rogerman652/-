@@ -18,6 +18,7 @@ public interface GameMapper {
     void saveActivity(@Param("s") GameState state, @Param("payload") String payload);
     void removeOldStacks(@Param("s") GameState state, @Param("items") String items);
     int saveStacks(@Param("s") GameState state, @Param("items") String items);
+    void clearPreviousMethod(@Param("s") GameState state);
     void saveProgress(@Param("s") GameState state, @Param("skills") String skills,
                       @Param("mastery") String mastery, @Param("arts") String arts,
                       @Param("recipes") String recipes);

@@ -1,0 +1,155 @@
+{
+  "items": {
+    "凝血草": {
+      "category": "材料"
+    },
+    "聚灵草": {
+      "category": "材料"
+    },
+    "百年凝血草": {
+      "category": "材料"
+    },
+    "铁矿石": {
+      "category": "材料"
+    },
+    "铁锭": {
+      "category": "材料"
+    },
+    "魔兽皮": {
+      "category": "材料"
+    },
+    "精制兽皮": {
+      "category": "材料"
+    },
+    "一阶魔核": {
+      "category": "材料"
+    },
+    "回血丹": {
+      "category": "消耗品",
+      "tier": 1,
+      "value": 100
+    },
+    "回气丹": {
+      "category": "消耗品",
+      "tier": 1,
+      "value": 50
+    },
+    "聚灵丹": {
+      "category": "消耗品",
+      "tier": 1,
+      "value": 500
+    },
+    "聚气散": {
+      "category": "消耗品",
+      "tier": 2,
+      "value": 200000
+    },
+    "凝神丹": {
+      "category": "消耗品",
+      "tier": 2,
+      "value": 200000,
+      "durationMs": 3600000
+    },
+    "铁剑": {
+      "category": "装备",
+      "tier": 1,
+      "slot": "武器",
+      "stat": "attack",
+      "value": 5
+    },
+    "铁甲": {
+      "category": "装备",
+      "tier": 1,
+      "slot": "护甲",
+      "stat": "defense",
+      "value": 3
+    },
+    "狼牙坠": {
+      "category": "装备",
+      "tier": 1,
+      "slot": "饰品",
+      "stat": "maxHp",
+      "value": 20
+    },
+    "药锄": {
+      "category": "工具",
+      "slot": "采药",
+      "tier": 1,
+      "level": 1,
+      "speedPpm": 0,
+      "successPpm": 0
+    },
+    "二阶药锄": {
+      "category": "工具",
+      "slot": "采药",
+      "tier": 2,
+      "level": 10,
+      "speedPpm": 100000,
+      "successPpm": 0
+    },
+    "矿镐": {
+      "category": "工具",
+      "slot": "挖矿",
+      "tier": 1,
+      "level": 1,
+      "speedPpm": 0,
+      "successPpm": 0
+    },
+    "二阶矿镐": {
+      "category": "工具",
+      "slot": "挖矿",
+      "tier": 2,
+      "level": 10,
+      "speedPpm": 100000,
+      "successPpm": 0
+    },
+    "丹炉": {
+      "category": "工具",
+      "slot": "炼丹",
+      "tier": 1,
+      "level": 1,
+      "speedPpm": 0,
+      "successPpm": 0
+    },
+    "二阶丹炉": {
+      "category": "工具",
+      "slot": "炼丹",
+      "tier": 2,
+      "level": 10,
+      "speedPpm": 100000,
+      "successPpm": 20000
+    },
+    "加工台": {
+      "category": "工具",
+      "slot": "材料加工",
+      "tier": 1,
+      "level": 1,
+      "speedPpm": 0,
+      "successPpm": 0
+    },
+    "二阶加工台": {
+      "category": "工具",
+      "slot": "材料加工",
+      "tier": 2,
+      "level": 10,
+      "speedPpm": 100000,
+      "successPpm": 0
+    },
+    "炼器炉": {
+      "category": "工具",
+      "slot": "炼器",
+      "tier": 1,
+      "level": 1,
+      "speedPpm": 0,
+      "successPpm": 0
+    },
+    "二阶炼器炉": {
+      "category": "工具",
+      "slot": "炼器",
+      "tier": 2,
+      "level": 10,
+      "speedPpm": 100000,
+      "successPpm": 0
+    }
+  }
+}

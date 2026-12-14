@@ -103,6 +103,24 @@ public class GameController {
         return Api.ok(service.query(Api.playerId(), "equipment/preview", args));
     }
 
+    @PostMapping("/arts/learn")
+    @Operation(summary = "扣料学习功法", description = "仅传 targetCode，返回更新后的角色快照")
+    public ResponseEntity<ApiResponse> learn(@RequestBody JsonNode body, @RequestHeader(value=KEY, required=false) String key) {
+        return methodCommand("arts/learn", body, key);
+    }
+
+    @PostMapping("/arts/equip")
+    @Operation(summary = "更换主修功法", description = "仅传已学功法 targetCode，返回更新后的角色快照")
+    public ResponseEntity<ApiResponse> equipMethod(@RequestBody JsonNode body, @RequestHeader(value=KEY, required=false) String key) {
+        return methodCommand("arts/equip", body, key);
+    }
+
+    private ResponseEntity<ApiResponse> methodCommand(String action, JsonNode body, String key) {
+        only(body, "targetCode");
+        string(body, "targetCode");
+        return command(action, body, Api.requestId(key));
+    }
+
     @PostMapping("/inventory/use")
     @Operation(summary = "使用物品")
     public ResponseEntity<ApiResponse> use(@RequestBody JsonNode body,

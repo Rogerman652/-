@@ -1,0 +1,322 @@
+{
+  "arts": {
+    "纳气诀": {
+      "grade": "黄阶低级",
+      "element": "无",
+      "style": "基础",
+      "bonusPpm": 100000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "maxQi": {
+          "base": 50000,
+          "step": 10000
+        }
+      },
+      "description": "斗技少耗 1 点斗气",
+      "passive": {
+        "costReduction": 1
+      },
+      "stage": 0,
+      "inputs": {}
+    },
+    "赤炎诀": {
+      "grade": "黄阶中级",
+      "element": "火",
+      "style": "烈焰",
+      "bonusPpm": 120000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "attack": {
+          "base": 80000,
+          "step": 10000
+        }
+      },
+      "description": "暴击伤害倍率 +20 个百分点",
+      "passive": {
+        "critMultiplierPpm": 200000
+      },
+      "stage": 1,
+      "inputs": {
+        "魔兽皮": 10
+      },
+      "requiredKills": 20
+    },
+    "铁壁诀": {
+      "grade": "黄阶中级",
+      "element": "土",
+      "style": "磐石",
+      "bonusPpm": 120000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "defense": {
+          "base": 150000,
+          "step": 20000
+        }
+      },
+      "description": "受伤减少 1，最低为 1",
+      "passive": {
+        "reduction": 1
+      },
+      "stage": 1,
+      "inputs": {
+        "铁锭": 5
+      }
+    },
+    "青木诀": {
+      "grade": "黄阶中级",
+      "element": "木",
+      "style": "长生",
+      "bonusPpm": 130000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "maxHp": {
+          "base": 100000,
+          "step": 20000
+        }
+      },
+      "description": "击杀回复生命上限的 2%",
+      "passive": {
+        "killHealPpm": 20000
+      },
+      "stage": 1,
+      "inputs": {
+        "回血丹": 5
+      }
+    },
+    "轻风诀": {
+      "grade": "黄阶中级",
+      "element": "风",
+      "style": "疾风",
+      "bonusPpm": 120000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "dodgePpm": {
+          "base": 30000,
+          "step": 10000
+        }
+      },
+      "description": "普攻命中后 15% 概率追加半倍率攻击",
+      "passive": {
+        "followChancePpm": 150000,
+        "followMultiplierPpm": 500000
+      },
+      "stage": 1,
+      "inputs": {
+        "精制兽皮": 10
+      }
+    },
+    "引雷诀": {
+      "grade": "黄阶中级",
+      "element": "雷",
+      "style": "雷霆",
+      "bonusPpm": 120000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "skill": {
+          "base": 200000,
+          "step": 20000
+        }
+      },
+      "description": "斗技少耗 2 点斗气",
+      "passive": {
+        "costReduction": 2
+      },
+      "stage": 2,
+      "inputs": {
+        "一阶魔核": 5
+      }
+    },
+    "聚元诀": {
+      "grade": "黄阶中级",
+      "element": "无",
+      "style": "归元",
+      "bonusPpm": 180000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "maxHp": {
+          "base": 50000,
+          "step": 10000
+        },
+        "maxQi": {
+          "base": 50000,
+          "step": 10000
+        }
+      },
+      "description": "战斗修为 +10%",
+      "passive": {
+        "rewardPpm": 100000
+      },
+      "stage": 1,
+      "inputs": {
+        "聚灵草": 20
+      },
+      "prerequisite": "纳气诀",
+      "requiredLevel": 3
+    },
+    "烈焰诀": {
+      "grade": "黄阶高级",
+      "element": "火",
+      "style": "烈焰",
+      "bonusPpm": 180000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "attack": {
+          "base": 80000,
+          "step": 10000
+        },
+        "critChancePpm": {
+          "base": 30000,
+          "step": 10000
+        }
+      },
+      "description": "暴击附加攻击力 30% 的火伤",
+      "passive": {
+        "firePpm": 300000
+      },
+      "stage": 3,
+      "inputs": {
+        "一阶魔核": 10,
+        "魔兽皮": 50
+      },
+      "prerequisite": "赤炎诀",
+      "requiredLevel": 3
+    },
+    "玄岩诀": {
+      "grade": "黄阶高级",
+      "element": "土",
+      "style": "磐石",
+      "bonusPpm": 180000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "defense": {
+          "base": 250000,
+          "step": 20000
+        },
+        "maxHp": {
+          "base": 150000,
+          "step": 0
+        }
+      },
+      "description": "受击反弹自身防御力 40% 的伤害",
+      "passive": {
+        "reflectPpm": 400000
+      },
+      "stage": 3,
+      "inputs": {
+        "铁锭": 20,
+        "一阶魔核": 5
+      },
+      "prerequisite": "铁壁诀",
+      "requiredLevel": 3
+    },
+    "枯木回春诀": {
+      "grade": "黄阶高级",
+      "element": "木",
+      "style": "长生",
+      "bonusPpm": 190000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "maxHp": {
+          "base": 200000,
+          "step": 20000
+        }
+      },
+      "description": "吸血 5%，击杀回复生命上限的 3%",
+      "passive": {
+        "drainPpm": 50000,
+        "killHealPpm": 30000
+      },
+      "stage": 3,
+      "inputs": {
+        "回血丹": 20,
+        "聚灵草": 50
+      },
+      "prerequisite": "青木诀",
+      "requiredLevel": 3
+    },
+    "御风诀": {
+      "grade": "黄阶高级",
+      "element": "风",
+      "style": "疾风",
+      "bonusPpm": 180000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "dodgePpm": {
+          "base": 60000,
+          "step": 10000
+        }
+      },
+      "description": "普攻命中后 25% 概率追加一次普攻",
+      "passive": {
+        "followChancePpm": 250000,
+        "followMultiplierPpm": 1000000
+      },
+      "stage": 3,
+      "inputs": {
+        "精制兽皮": 30,
+        "一阶魔核": 5
+      },
+      "prerequisite": "轻风诀",
+      "requiredLevel": 3
+    },
+    "奔雷诀": {
+      "grade": "黄阶高级",
+      "element": "雷",
+      "style": "雷霆",
+      "bonusPpm": 180000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "skill": {
+          "base": 400000,
+          "step": 40000
+        }
+      },
+      "description": "斗技少耗 3 点斗气，冷却缩短 1 秒",
+      "passive": {
+        "costReduction": 3,
+        "cooldownReductionMs": 1000
+      },
+      "stage": 4,
+      "inputs": {
+        "一阶魔核": 20,
+        "回气丹": 10
+      },
+      "prerequisite": "引雷诀",
+      "requiredLevel": 3
+    },
+    "混元诀": {
+      "grade": "黄阶高级",
+      "element": "无",
+      "style": "归元",
+      "bonusPpm": 260000,
+      "perLevelPpm": 10000,
+      "stats": {
+        "attack": {
+          "base": 50000,
+          "step": 10000
+        },
+        "defense": {
+          "base": 50000,
+          "step": 10000
+        }
+      },
+      "description": "战斗修为 +20%",
+      "passive": {
+        "rewardPpm": 200000
+      },
+      "stage": 4,
+      "inputs": {
+        "聚灵丹": 20,
+        "回气丹": 10
+      },
+      "prerequisite": "聚元诀",
+      "requiredLevel": 3
+    },
+    "碎石掌": {
+      "multiplierPpm": 1500000,
+      "perLevelPpm": 50000,
+      "cost": 10,
+      "cooldownMs": 6000
+    }
+  }
+}

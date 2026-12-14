@@ -41,9 +41,59 @@ public final class GameEngine {
 
     private Rules rules(GameState state) {
         var config = at(state.settledAtMs);
+        // 旧进程可能已提交发布边界之后的区间，查询仍使用存档版本，写入从旧结算点切换。
+        if (lateUpgrade(state, config)) config = history(state);
         if (!config.path("version").asText().equals(state.configVersion)
                 || state.activity != null && state.activity.algorithmVersion != 1) throw unavailable();
         return new Rules(state, config, draw);
+    }
+
+    private JsonNode history(GameState state) {
+        return releases.headMap(state.settledAtMs, true).values().stream()
+                .filter(v -> state.configVersion.equals(v.path("version").asText()))
+                .findFirst().orElseThrow(GameEngine::unavailable);
+    }
+
+    private boolean lateUpgrade(GameState state, JsonNode config) {
+        String next = config.path("version").asText();
+        return "test-v1".equals(state.configVersion) && "test-v2".equals(next)
+                || ("test-v1".equals(state.configVersion) || "test-v2".equals(state.configVersion))
+                && "test-v3".equals(next)
+                || Set.of("test-v1", "test-v2", "test-v3").contains(state.configVersion)
+                && "test-v4".equals(next);
+    }
+
+    // 旧档已结算的区间不重放。跨入周期版时丢弃未完成的战场，保留计数和累计收益。
+    private Rules upgrade(GameState s) {
+        var next = at(s.settledAtMs);
+        if (next.has("growth") && !"test-v4".equals(s.configVersion)) {
+            // 仅换算存量进度，已结算的活动报告和在途狩猎参数保持原值。
+            var oldStages = history(s).path("stages");
+            var stages = next.path("stages");
+            int last = s.stageIndex / 3 * 3 + 2;
+            s.cultivation = s.cultivation.mul(stages.get(s.stageIndex).path("required").asLong())
+                    .div(oldStages.get(s.stageIndex).path("required").asLong());
+            s.reserve = s.reserve.mul(stages.get(last).path("required").asLong())
+                    .div(oldStages.get(last).path("required").asLong());
+        }
+        s.configVersion = next.path("version").asText();
+        Rules r = rules(s);
+        initializeProgress(s);
+        r.clamp();
+        var a = s.activity;
+        if (r.roundHunt() && a != null && "HUNTING".equals(a.type) && a.huntRound == null && r.valid(a)) {
+            a.enemyHp = a.nextPlayerAtMs = a.nextEnemyAtMs = a.respawnAtMs = 0;
+            a.events.clear();
+            a.progress = Fraction.ZERO;
+            a.huntRound = new Hunting(r).plan(a.targetCode);
+            r.checkEnd();
+        }
+        return r;
+    }
+
+    public GameState.HuntRound hunt(GameState s) {
+        var r = rules(s);
+        return r.roundHunt() ? new Hunting(r).plan("灰狼") : null;
     }
 
     private static GameRejection unavailable() {
@@ -63,7 +113,8 @@ public final class GameEngine {
             stack.slot = e.getKey();
             s.inventory.add(stack);
         });
-        c.path("arts").fieldNames().forEachRemaining(name -> s.arts.put(name, new Progress()));
+        s.arts.put("纳气诀", new Progress());
+        s.arts.put("碎石掌", new Progress());
         initializeProgress(s);
         var combat = c.path("combat");
         s.hpThresholdPct = combat.path("hpThresholdPct").asInt();
@@ -74,6 +125,10 @@ public final class GameEngine {
         s.qi = r.stat("maxQi");
         return s;
     }
+
+    public Map<String,Object> methodCatalog(GameState s) { return new Methods(rules(s)).catalog(); }
+
+    public Map<String,Long> skill(GameState s) { return rules(s).skill(); }
 
     public Map<String,Object> attributes(GameState s) { return rules(s).attributes(); }
 
@@ -89,8 +144,9 @@ public final class GameEngine {
 
     public boolean advance(GameState s, long now) {
         Rules r = rules(s);
-        initializeProgress(s);
         s.segments.clear();
+        if (lateUpgrade(s, at(s.settledAtMs))) r = upgrade(s);
+        else initializeProgress(s);
         if (s.catchupTargetAtMs == null) s.catchupTargetAtMs = Math.max(now, s.settledAtMs);
         long target = s.catchupTargetAtMs;
         long started = nanoClock.getAsLong();
@@ -107,12 +163,9 @@ public final class GameEngine {
             count += r.accrue(end);
             if (s.buffUntilMs <= end) s.buffUntilMs = 0;
             if (nextVersion != null && nextVersion == end) {
-                s.configVersion = at(end).path("version").asText();
-                r = rules(s);
-                initializeProgress(s);
-                r.clamp();
+                r = upgrade(s);
             }
-            if (s.activity != null && "HUNTING".equals(s.activity.type) && r.valid(s.activity)) {
+            if (s.activity != null && "HUNTING".equals(s.activity.type) && !r.roundHunt() && r.valid(s.activity)) {
                 count += new Combat(r).tick(false);
             }
             r.checkEnd();
@@ -153,7 +206,12 @@ public final class GameEngine {
                 if (target != null && !r.unlocked(target)) throw rejected("目标尚未解锁");
                 s.defaultActivity = target;
             }
-            case "inventory/use" -> new Operations(r).use(args);
+            case "arts/learn", "arts/equip" ->
+                    new Methods(r).change(args.path("targetCode").asText(), action.equals("arts/learn"));
+            case "inventory/use" -> {
+                new Operations(r).use(args);
+                if (r.roundHunt()) r.checkEnd();
+            }
             case "equipment/equip", "equipment/unequip", "equipment/dismantle" -> {
                 return new Operations(r).gear(args, action.substring("equipment/".length()).toUpperCase(Locale.ROOT), false);
             }

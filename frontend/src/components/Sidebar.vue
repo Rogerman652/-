@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useGame } from '../store'
 import { link } from '../navigation'
+import { elapsed } from '../hunting'
 import { duration, label, same, target } from '../format'
 import ProgressBar from './ProgressBar.vue'
 import GainList from './GainList.vue'
@@ -23,6 +24,7 @@ watch(
 const round = computed(() => {
   const a = current.value
   if (!a?.periodMs) return 0
+  if (a.huntRound) return elapsed(s.value, props.now)
   return ((a.progressPpm / 1e6) * a.periodMs + Math.max(0, props.now - s.value.settledAtMs)) % a.periodMs
 })
 async function setDefault() {
@@ -48,7 +50,10 @@ async function setDefault() {
       <p v-if="current.periodMs > 0">
         已结算 {{ current.roundNo }} 轮 · {{ (current.periodMs / 1000).toFixed(2) }} 秒 / 轮
       </p>
-      <p v-if="current.type === 'CULTIVATION'">修炼效率 {{ s.attributes.cultivationPerMinute }} / 分钟</p>
+      <template v-if="current.type === 'CULTIVATION'">
+        <p v-if="s.attributes.growth?.storing">储备增长 {{ Number(s.attributes.cultivationPerMinute) / 2 }} / 分钟</p>
+        <p v-else>修炼效率 {{ s.attributes.cultivationPerMinute }} / 分钟</p>
+      </template>
     </template>
     <div v-else class="idle">
       <span>空闲</span>
@@ -64,7 +69,7 @@ async function setDefault() {
         <option v-for="(t, i) in options" :key="label(t)" :value="i">{{ label(t) }}</option>
       </select>
       <p>
-        仅在自然结束时尝试。相同目标或条件不足时保持空闲，手动停止不会自动开始。战败或缺药后不会重返战斗。
+        仅在自然结束时尝试。相同目标或条件不足时保持空闲，手动停止不会自动开始。缺药停战后不会自动重返狩猎。
       </p>
       <GameButton :disabled="game.locked" @click="setDefault">保存设置</GameButton>
     </details>

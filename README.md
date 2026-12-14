@@ -8,8 +8,9 @@
 
 1. 先注册，保存账号和仅显示一次的恢复码，再登录、建角。新角色默认空闲，需手动开始活动。
 2. 想快速看到收益，可在「采集」选择凝血草，点击开始，30 秒完成首轮。累计 3 株后，在「制造」选择回血丹，每轮 60 秒。查看配方不改变当前活动。
-3. 想打造第一把铁剑，先采 6 块铁矿石，加工 2 块铁锭，再切换到炼器。成品在「背包与装备」穿戴。「狩猎」可看灰狼战斗日志。
-4. 新角色初始每分钟获得 66 修为，纯修炼 120 分钟触及首破门槛。每次尝试需要凝血草 20 株。斗者后期储备满即停，不开放斗师。
+3. 想打造第一把铁剑，先采 6 块铁矿石，加工 2 块铁锭，再切换到炼器。成品在「背包与装备」穿戴。test-v3 备好回血丹再去「狩猎」刷灰狼。新角色每 20 秒一只，1 颗支持 15 轮，余量保留。换功、换装从下一轮生效。
+4. test-v4 新角色初始每分钟获得 66 修为，随经脉开拓加快，纯修炼约 120 分钟触及首破门槛。每段到 70% 后可用主修功法和聚灵丹继续提速。聚灵丹补充药力并累积丹毒，需挂机修炼才能炼化。每次尝试需要凝血草 20 株。斗者后期储备满即停，不开放斗师。
+5. 在「功法与斗技 → 功法阁」查看 13 本功法及学习条件。斗之气中期可用 5 块铁锭学习铁壁诀，再到「我的功法」装备。参悟未装备的已学功法不会更换主修。全部条件见[功法表](docs/numerical/08-功法与斗技.md)。
 
 账号和游戏进度默认在 `demo/data/save.json`。请不要分享该文件。演示入口和 PostgreSQL 工程使用不同存档。运行依赖与使用限制见 [Demo 决策与复核](docs/12-Demo决策与复核.md)。
 
@@ -68,7 +69,7 @@ git -C idle pull --ff-only
 
 ## 本地启动
 
-在项目根目录执行。已有前端产物时，本机启动只需 Java 21 和 [Windows 演示脚本列出的缓存依赖](docs/10-部署与运维.md)。此机验证使用 JBR 21.0.8、Spring Boot 3.5.5 和 test-v1。脚本不会安装依赖或修改系统配置。
+在项目根目录执行。已有前端产物时，本机启动只需 Java 21 和 [Windows 演示脚本列出的缓存依赖](docs/10-部署与运维.md)。本地测试使用 JBR 21.0.8、Spring Boot 3.5.5 和 test-v4，保留 test-v1～v3 供历史结算。脚本不会安装依赖或修改系统配置。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\demo\run.ps1
@@ -82,4 +83,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\demo\run.ps1
 ./demo/verify.ps1 -WithClient -WaitForHerb
 ```
 
-标准开发使用 PostgreSQL 17、Flyway、MyBatis-Plus 和完整前端依赖。具备 Docker、镜像及依赖访问条件后，按 [部署与运维](docs/10-部署与运维.md) 操作。执行 `./deploy/local.ps1 init -Mode demo` 后执行 `./deploy/local.ps1 up -Mode demo`，目标为 [Compose 演示环境](http://localhost:8081/)。该路径尚未通过本机真实数据库验收。验证范围见 [测试记录](docs/09-测试与验收.md)。
+标准开发使用 PostgreSQL 17、Flyway、MyBatis-Plus 和完整前端依赖。具备 Docker、镜像及依赖访问条件后，按 [部署与运维](docs/10-部署与运维.md) 操作。执行 `./deploy/local.ps1 init -Mode demo` 后执行 `./deploy/local.ps1 up -Mode demo`，目标为 [Compose 演示环境](http://localhost:8081/)。独立 PostgreSQL 测试库已通过功法专项，完整 Compose 演示环境仍待验收。验证范围见 [测试记录](docs/09-测试与验收.md)。

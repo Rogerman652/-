@@ -78,6 +78,7 @@ final class GameConfigValidator {
     }
 
     private static void checkCharacter(JsonNode root) {
+        if ("test-v4".equals(root.path("version").asText())) checkGrowth(root);
         var stages = root.path("stages");
         require(stages.isArray() && stages.size() == 6, "阶段数量");
         for (int i = 0; i < stages.size(); i++) {
@@ -100,7 +101,101 @@ final class GameConfigValidator {
         probabilities(breakthrough, "successPpm", "lossPpm", "pityPpm");
         var arts = object(root, "arts");
         probabilities(object(arts, "纳气诀"), "bonusPpm", "perLevelPpm");
-        positive(object(arts, "碎石掌"), "cost", "cooldownMs", "multiplierPpm", "perLevelPpm");
+        var skill = object(arts, "碎石掌");
+        positive(skill, "multiplierPpm", "perLevelPpm");
+        if (roundHunt(root)) {
+            range(skill, "cost", 0, 0);
+            range(skill, "cooldownMs", 0, 0);
+        } else positive(skill, "cost", "cooldownMs");
+        if (roundHunt(root) || arts.size() != 2 || root.path("version").asText().equals("test-v2")) checkMethods(root, arts);
+    }
+
+    private static boolean roundHunt(JsonNode root) {
+        return Set.of("test-v3", "test-v4").contains(root.path("version").asText());
+    }
+
+    private static void checkGrowth(JsonNode root) {
+        var g = object(root, "growth");
+        positive(root.at("/items/聚灵丹"), "tier", "value");
+        positive(g, "powerCap", "toxicityPerPill", "toxicityLimit", "detoxPerMinute", "refinePerMinute");
+        probabilities(g, "powerBonusPpm");
+        var steps = g.path("steps");
+        require(steps.isArray() && !steps.isEmpty(), "经脉节点");
+        int at = -1, last = 0, tier = 0;
+        for (var step : steps) {
+            at = range(step, "atPct", at + 1, at < 0 ? 0 : 99);
+            last = range(step, "meridianPpm", last, ONE);
+            tier = range(step, "tier", tier, tier + 1);
+        }
+        require(tier > 0, "平台节点");
+        int level = 0, bonus = 0;
+        require(g.path("methods").isArray() && !g.path("methods").isEmpty(), "功法节点");
+        for (var row : g.path("methods")) {
+            level = range(row, "level", level + 1, 10);
+            bonus = range(row, "bonusPpm", bonus + 1, ONE);
+        }
+        int above = 0, factor = ONE;
+        require(g.path("toxicity").isArray() && !g.path("toxicity").isEmpty(), "丹毒节点");
+        for (var row : g.path("toxicity")) {
+            above = range(row, "above", above + 1, g.path("toxicityLimit").asInt());
+            factor = range(row, "factorPpm", 1, factor - 1);
+        }
+    }
+
+    private static void checkMethods(JsonNode root, JsonNode arts) {
+        require(arts.size() == 14, "功法及斗技数量");
+        var skill = arts.path("碎石掌");
+        for (var entry : arts.properties()) {
+            String name = entry.getKey();
+            if (name.equals("碎石掌")) continue;
+            var def = entry.getValue();
+            for (String key : List.of("grade", "element", "style", "description")) {
+                require(!def.path(key).asText().isBlank(), name + key);
+            }
+            int stage = range(def, "stage", 0, root.path("stages").size() - 1);
+            probabilities(def, "bonusPpm", "perLevelPpm");
+            if (def.has("requiredKills")) positive(def, "requiredKills");
+            if (def.has("prerequisite")) {
+                var pre = object(arts, def.path("prerequisite").asText());
+                require(pre.has("grade") && pre.path("stage").asInt() < stage, name + "前置功法");
+                range(def, "requiredLevel", 1, 10);
+            }
+            if (!name.equals("纳气诀")) {
+                var inputs = object(def, "inputs");
+                for (var input : inputs.properties()) {
+                    require(root.path("items").has(input.getKey()), name + "材料");
+                    positive(inputs, input.getKey());
+                }
+            }
+            for (var stat : object(def, "stats").properties()) {
+                require((roundHunt(root) ? Set.of("maxHp","maxQi","attack","defense","speedPpm")
+                        : Set.of("maxHp","maxQi","attack","defense","skill","critChancePpm","dodgePpm"))
+                        .contains(stat.getKey()), name + "属性");
+                probabilities(stat.getValue(), "base", "step");
+            }
+            var passive = object(def, "passive");
+            for (var p : passive.properties()) {
+                String key = p.getKey();
+                if (roundHunt(root)) {
+                    if (key.equals("reduction")) positive(passive, key);
+                    else {
+                        require(Set.of("speedPpm","savingPpm","efficiencyPpm","extraHidePpm",
+                                "coreBonusPpm","gearBonusPpm","rewardPpm").contains(key), name + "狩猎被动");
+                        probabilities(passive, key);
+                    }
+                    continue;
+                }
+                switch (key) {
+                    case "costReduction" -> range(passive, key, 1, skill.path("cost").asInt() - 1);
+                    case "cooldownReductionMs" -> range(passive, key, 1, skill.path("cooldownMs").asInt() - 1);
+                    case "reduction" -> positive(passive, key);
+                    case "critMultiplierPpm", "killHealPpm", "drainPpm", "firePpm", "reflectPpm",
+                            "rewardPpm", "followChancePpm", "followMultiplierPpm" -> probabilities(passive, key);
+                    default -> throw new IllegalStateException("未知功法被动 " + key);
+                }
+            }
+            require(passive.has("followChancePpm") == passive.has("followMultiplierPpm"), name + "追击");
+        }
     }
 
     private static void checkEquipment(JsonNode root) {
@@ -149,6 +244,11 @@ final class GameConfigValidator {
         var monsters = object(root, "monsters");
         require(monsters.has("灰狼"), "首战目标");
         for (var monster : monsters) {
+            if (roundHunt(root)) {
+                positive(monster, "periodMs", "referenceAttack", "referenceHp", "minSupply");
+                range(monster, "minPeriodMs", 1, monster.path("periodMs").asInt());
+                require(monster.path("drops").path("魔兽皮").asInt() == ONE, "基础魔兽皮");
+            }
             positive(monster, "hp", "attack", "defense", "attackIntervalMs", "respawnMs", "cultivation");
             range(monster, "qi", 0, Integer.MAX_VALUE);
             probabilities(monster, "critChancePpm", "dodgePpm");

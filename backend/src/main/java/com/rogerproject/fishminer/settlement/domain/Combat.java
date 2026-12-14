@@ -55,15 +55,13 @@ final class Combat {
         }
         if (a.nextPlayerAtMs == now) {
             a.eventNo++;
-            long damage = damage(true);
-            a.enemyHp -= damage;
-            r.gain("造成伤害", new Fraction(damage));
+            playerAttack();
             if (a.enemyHp == 0) victory();
             else a.nextPlayerAtMs += base.path("attackIntervalMs").asLong();
         }
         if (a.nextEnemyAtMs == now && a.enemyHp > 0) {
             a.eventNo++;
-            long damage = damage(false);
+            long damage = strike(false, a.targetCode + "攻击", PPM, "").damage();
             s.hp -= damage;
             r.gain("受到伤害", new Fraction(damage));
             if (s.hp == 0) {
@@ -72,50 +70,84 @@ final class Combat {
                 r.stop("战败", true);
                 return (int) (a.eventNo - first);
             }
-            a.nextEnemyAtMs += enemy.path("attackIntervalMs").asLong();
+            if (damage > 0) extraDamage("反伤", r.stat("defense") * r.passive("reflectPpm") / PPM);
+            if (a.enemyHp == 0) victory();
+            else a.nextEnemyAtMs += enemy.path("attackIntervalMs").asLong();
         }
         if (now >= s.potionReadyAtMs && !autoPotion(true)) autoPotion(false);
         return (int) (a.eventNo - first);
     }
 
-    private long damage(boolean player) {
-        long multiplier = PPM;
-        String name = player ? "普攻" : a.targetCode + "攻击";
-        if (player) {
-            JsonNode art = r.c.path("arts").path("碎石掌");
-            if (s.skillReadyAtMs <= now && s.qi >= art.path("cost").asLong()) {
-                long cost = art.path("cost").asLong();
-                s.qi -= cost;
-                s.skillReadyAtMs = now + art.path("cooldownMs").asLong();
-                multiplier = art.path("multiplierPpm").asLong()
-                        + (s.arts.get("碎石掌").level - 1) * art.path("perLevelPpm").asLong();
-                name = "碎石掌";
-                r.gain("消耗-斗气", new Fraction(-cost));
-            }
+    private void playerAttack() {
+        var skill = r.skill();
+        long cost = skill.get("cost");
+        boolean casting = s.skillReadyAtMs <= now && s.qi >= cost;
+        if (casting) {
+            s.qi -= cost;
+            s.skillReadyAtMs = now + skill.get("cooldownMs");
+            r.gain("消耗-斗气", new Fraction(-cost));
         }
-        JsonNode attacker = player ? base : enemy;
-        JsonNode defender = player ? enemy : base;
-        if (hit("dodge", defender.path("dodgePpm").asInt())) {
+        var hit = strike(true, casting ? "碎石掌" : "普攻", casting ? skill.get("effectPpm") : PPM, "");
+        deal(hit.damage());
+        if (hit.damage() == 0 || a.enemyHp == 0) return;
+        if (hit.critical()) extraDamage("火伤", r.stat("attack") * r.passive("firePpm") / PPM);
+        if (!casting && a.enemyHp > 0 && hit("follow", r.passive("followChancePpm"))) {
+            deal(strike(true, "追击", r.passive("followMultiplierPpm"), "follow:").damage());
+        }
+    }
+
+    private void deal(long damage) {
+        a.enemyHp -= damage;
+        r.gain("造成伤害", new Fraction(damage));
+        heal("吸血", damage * r.passive("drainPpm") / PPM);
+    }
+
+    private void heal(String name, long amount) {
+        if (amount <= 0) return;
+        long gained = Math.min(amount, r.stat("maxHp") - s.hp);
+        if (gained <= 0) return;
+        s.hp += gained;
+        log("HEAL", name + "恢复 " + gained + " 点生命", gained);
+        r.gain("恢复生命", new Fraction(gained));
+    }
+
+    private void extraDamage(String name, long amount) {
+        if (amount <= 0) return;
+        long damage = Math.min(a.enemyHp, amount);
+        a.enemyHp -= damage;
+        r.gain("造成伤害", new Fraction(damage));
+        log("HIT", name + "造成 " + damage + " 点伤害", damage);
+    }
+
+    private record Strike(long damage, boolean critical) {}
+
+    private Strike strike(boolean player, String name, long multiplier, String prefix) {
+        long dodge = player ? enemy.path("dodgePpm").asLong() : r.combatStat("dodgePpm");
+        if (hit(prefix + "dodge", dodge)) {
             log("DODGE", name + "被闪避", 0);
-            return 0;
+            return new Strike(0, false);
         }
-        boolean critical = hit("critical", attacker.path("critChancePpm").asInt());
-        long crit = critical ? attacker.path("critMultiplierPpm").asLong(PPM) : PPM;
+        long chance = player ? r.combatStat("critChancePpm") : enemy.path("critChancePpm").asLong();
+        boolean critical = hit(prefix + "critical", chance);
+        long crit = player ? r.combatStat("critMultiplierPpm") : enemy.path("critMultiplierPpm").asLong(PPM);
         long attack = player ? r.stat("attack") : enemy.path("attack").asLong();
         long defense = player ? enemy.path("defense").asLong() : r.stat("defense");
-        long amount = Math.max(1L, (attack * multiplier - defense * PPM) * crit / PPM / PPM);
-        amount = Math.min(amount, player ? a.enemyHp : s.hp);
+        long amount = (attack * multiplier - defense * PPM) * (critical ? crit : PPM) / PPM / PPM;
+        if (!player) amount -= r.passive("reduction");
+        amount = Math.min(Math.max(1L, amount), player ? a.enemyHp : s.hp);
         log(critical ? "CRITICAL" : "HIT", name + (critical ? "暴击" : "") + "造成 " + amount + " 点伤害", amount);
-        return amount;
+        return new Strike(amount, critical);
     }
 
     private void victory() {
         a.kills++;
+        if ("灰狼".equals(a.targetCode) && r.c.path("arts").path("纳气诀").has("grade")) s.wolfKills = Math.incrementExact(s.wolfKills);
+        heal("击杀", r.stat("maxHp") * r.passive("killHealPpm") / PPM);
         a.respawnAtMs = now + enemy.path("respawnMs").asLong();
         a.nextEnemyAtMs = a.nextPlayerAtMs = 0;
         log("KILL", "击败" + a.targetCode, 1);
         r.gain("击败" + a.targetCode, Fraction.ONE);
-        Fraction reward = new Fraction(enemy.path("cultivation").asLong());
+        Fraction reward = new Fraction(enemy.path("cultivation").asLong()).mul(PPM + r.passive("rewardPpm")).div(PPM);
         Fraction granted = r.cultivation(reward, false);
         r.gain("修为", granted);
         r.gain("溢出修为", reward.sub(granted));

@@ -29,7 +29,10 @@ final class GameView {
             "stateVersion", Long.toString(state.stateVersion), "settledAtMs", state.settledAtMs,
             "realm", stage.path("realm").asText(), "stage", stage.path("stage").asText(),
             "attributes", engine.attributes(state), "talents", state.talents,
-            "equippedMethod", "纳气诀", "equippedSkill", "碎石掌",
+            "hunt", engine.hunt(state), "supplyCenti", state.supplyCenti,
+            "pillCenti", config.at("/items/回血丹/value").asLong() * 100,
+            "methodCatalog", engine.methodCatalog(state), "wolfKills", Long.toString(state.wolfKills),
+            "equippedMethod", state.equippedMethod, "equippedSkill", "碎石掌",
             "tools", state.inventory.stream().filter(i -> i.slot != null && "工具".equals(category(i)))
                 .map(i -> i.itemCode).toList(),
             "activity", activity(), "defaultActivity", state.defaultActivity, "availableActivities", options(),
@@ -67,7 +70,7 @@ final class GameView {
         return fields("activityId", a.activityId, "type", a.type, "targetCode", a.targetCode,
             "startedAtMs", a.startedAtMs, "progressPpm", a.progress.mul(1_000_000).floor(),
             "periodMs", preview.getOrDefault("periodMs", 0), "roundNo", Long.toString(a.roundNo),
-            "gains", gains(a.gains), "combat", combat);
+            "gains", gains(a.gains), "combat", combat, "huntRound", a.huntRound);
     }
 
     private List<Map<String,Object>> options() {
@@ -75,8 +78,10 @@ final class GameView {
         result.add(option("CULTIVATION", null, JsonNodeFactory.instance.objectNode()));
         var groups = Map.of("arts", "STUDY", "gathering", "GATHERING", "recipes", "CRAFTING", "monsters", "HUNTING");
         for (var name : List.of("arts", "gathering", "recipes", "monsters")) {
-            config.path(name).fields().forEachRemaining(entry ->
-                result.add(option(groups.get(name), entry.getKey(), entry.getValue())));
+            for (var entry : config.path(name).properties()) {
+                if (name.equals("arts") && !state.arts.containsKey(entry.getKey())) continue;
+                result.add(option(groups.get(name), entry.getKey(), entry.getValue()));
+            }
         }
         return result;
     }
@@ -106,6 +111,11 @@ final class GameView {
                 row.put("nextEffectPpm", required == 0 ? current : current + step);
                 row.put("cost", def.path("cost").asInt());
                 row.put("cooldownMs", def.path("cooldownMs").asLong());
+                if (name.equals("碎石掌")) {
+                    var skill = engine.skill(state);
+                    row.putAll(skill);
+                    row.put("nextEffectPpm", skill.get("effectPpm") + (required == 0 ? 0 : step));
+                }
             }
             result.put(name, row);
         });

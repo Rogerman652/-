@@ -13,6 +13,7 @@ const stats: Record<string, string> = {
 }
 const props = defineProps<{ item: Item }>()
 const s = computed(() => useGame().saved!)
+const growth = computed(() => s.value.attributes.growth)
 const source = computed(() =>
   s.value.availableActivities.find(
     (t) =>
@@ -42,10 +43,17 @@ const purposes = computed(() => s.value.availableActivities.filter((t) => t.inpu
     <RouterLink to="/cultivation">突破斗者 →</RouterLink>
   </p>
   <p v-if="['回血丹', '回气丹'].includes(item.itemCode)">
-    每次可使用 1 颗，<RouterLink to="/hunting">设置自动用药 →</RouterLink>
+    每次可手动使用 1 颗。
+    <RouterLink v-if="!s.hunt" to="/hunting">设置自动用药 →</RouterLink>
+    <RouterLink v-else-if="item.itemCode === '回血丹'" to="/hunting">每颗可提供 {{ item.value }} 点狩猎补给 →</RouterLink>
   </p>
   <p v-if="item.itemCode === '聚灵丹'">
-    获得 {{ item.value }} 点基础修为，境界提高后收益衰减。若会溢出，整批不会使用。
+    <template v-if="growth">
+      每颗增加 {{ growth.powerPerPill }} 药力、{{ growth.toxicityPerPill }} 丹毒，修炼时逐步转为修为。
+      当前药力 {{ growth.power }} / {{ growth.powerCap }}，丹毒 {{ growth.toxicity }}。
+      服前丹毒超过 {{ growth.toxicityLimit }} 或药力容量不足时整批不扣。
+    </template>
+    <template v-else>获得 {{ item.value }} 点基础修为，境界提高后收益衰减。若会溢出，整批不会使用。</template>
   </p>
   <p v-if="item.itemCode === '凝神丹'">修炼效率提高 {{ percent(item.value) }}，重复使用延长持续时间。</p>
   <p v-if="item.itemCode === '聚气散'">突破成功率增加 {{ item.value / 10000 }} 个百分点，突破时选用。</p>

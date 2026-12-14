@@ -1,0 +1,29 @@
+{
+  "qualities": [
+    {
+      "name": "普通",
+      "probabilityPpm": 650000,
+      "multiplierPpm": 1000000
+    },
+    {
+      "name": "优良",
+      "probabilityPpm": 250000,
+      "multiplierPpm": 1200000
+    },
+    {
+      "name": "稀有",
+      "probabilityPpm": 80000,
+      "multiplierPpm": 1500000
+    },
+    {
+      "name": "史诗",
+      "probabilityPpm": 18000,
+      "multiplierPpm": 2000000
+    },
+    {
+      "name": "传说",
+      "probabilityPpm": 2000,
+      "multiplierPpm": 2500000
+    }
+  ]
+}

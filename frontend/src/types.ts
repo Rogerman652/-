@@ -23,6 +23,22 @@ export interface Attributes {
   requiredCultivation: string
   reserve: string
   cultivationPerMinute: string
+  growth?: Growth
+}
+export interface Growth {
+  power: string
+  toxicity: string
+  powerCap: number
+  powerPerPill: number
+  toxicityPerPill: number
+  toxicityLimit: number
+  meridianPpm: number
+  methodBonusPpm: number
+  powerBonusPpm: number
+  factorPpm: number
+  refinePerMinute: string
+  plateau: boolean
+  storing: boolean
 }
 export type ActivityType = 'CULTIVATION' | 'GATHERING' | 'CRAFTING' | 'STUDY' | 'HUNTING'
 export interface Target {
@@ -37,6 +53,13 @@ export interface Option extends Target {
   quantity: number
   rareItem: string | null
   unlocked: boolean
+}
+export interface HuntRound {
+  periodMs: number
+  costCenti: number
+  rewardPpm: number
+  drops: Record<string, number>
+  extraHidePpm: number
 }
 export interface Combat {
   enemyHp: number
@@ -66,6 +89,7 @@ export interface Activity extends Target {
   periodMs: number
   roundNo: string
   gains: Gains
+  huntRound?: HuntRound | null
   combat: Combat | null
 }
 export interface Level {
@@ -94,7 +118,34 @@ export interface Item {
   speedPpm: number
   successPpm: number
 }
+export interface Method {
+  hunt?: HuntRound | null
+  grade: string
+  element: string
+  style: string
+  passive: string
+  learned: boolean
+  available: boolean
+  stage: string
+  stageMet: boolean
+  prerequisite: string
+  requiredLevel: number
+  ownedLevel: number
+  requiredKills: number
+  materials: Material[]
+  effectPpm: number
+  nextEffectPpm: number
+  bonuses: Record<string, number>
+  nextBonuses: Record<string, number>
+  after: Attributes | null
+  skill: Pick<Art, 'effectPpm' | 'cost' | 'cooldownMs'>
+}
 export interface Snapshot {
+  hunt?: HuntRound | null
+  supplyCenti?: number
+  pillCenti?: number
+  methodCatalog?: Record<string, Method>
+  wolfKills?: string
   characterId: string
   worldCode: string
   name: string

@@ -93,6 +93,83 @@ class DemoSaveTest {
         assertEquals("斗者",after(0).at("/snapshot/realm").asText());
     }
 
+    @Test void methodUpgradeDoesNotRecountOldKillsOrLoseProgress() throws Exception {
+        create();
+        start("STUDY", "纳气诀");
+        after(1800);
+        start("HUNTING","灰狼");
+        var old = after(6);
+        assertEquals("0", old.at("/snapshot/wolfKills").asText());
+        start("CULTIVATION",null);
+        after(1800);
+        now = config.releases().entrySet().stream().filter(e -> "test-v2".equals(e.getValue().path("version").asText()))
+                .findFirst().orElseThrow().getKey();
+        var upgraded = after(0).path("snapshot");
+        assertEquals("0", upgraded.path("wolfKills").asText());
+        assertEquals(3, upgraded.at("/arts/纳气诀/level").asInt());
+        assertEquals(old.at("/snapshot/attributes/qi"), upgraded.at("/attributes/qi"));
+        start("GATHERING", "铁矿石");
+        after(450);
+        start("CRAFTING", "铁锭");
+        after(150);
+        var target = Map.of("targetCode", "铁壁诀");
+        var key = UUID.randomUUID();
+        var learned = command("arts/learn",target,key);
+        command("arts/equip",target,UUID.randomUUID());
+        assertEquals(learned,command("arts/learn",target,key));
+        start("HUNTING","灰狼");
+        after(6);
+        var saved = after(0).path("snapshot");
+        assertEquals("铁壁诀",saved.path("equippedMethod").asText());
+        assertEquals("1",saved.path("wolfKills").asText());
+        assertEquals(3,saved.path("arts").size());
+    }
+
+    @Test void pillRetryAndRefiningSurviveReload() throws Exception {
+        now = config.releases().lastKey();
+        create();
+        start("GATHERING", "凝血草");
+        after(60);
+        start("GATHERING", "聚灵草");
+        after(150);
+        start("CRAFTING", "聚灵丹");
+        var stack = item(after(45), "聚灵丹");
+        var input = Map.of("stackId",stack.path("stackId").asText(), "quantity","1");
+        UUID key = UUID.randomUUID();
+        var result = command("inventory/use",input,key);
+        assertEquals(result,command("inventory/use",input,key));
+        assertEquals("0",result.at("/snapshot/attributes/cultivation").asText());
+        assertEquals("500",result.at("/snapshot/attributes/growth/power").asText());
+        start("CULTIVATION",null);
+        var saved = after(60).at("/snapshot/attributes");
+        assertEquals("91",saved.path("cultivation").asText());
+        assertEquals("475",saved.at("/growth/power").asText());
+        assertEquals("14",saved.at("/growth/toxicity").asText());
+        start("GATHERING", "凝血草");
+        assertEquals(saved,after(30).at("/snapshot/attributes"));
+    }
+
+    @Test void huntingReloadKeepsLockedRoundLeftoverAndRetry() throws Exception {
+        now = config.releases().lastKey();
+        create();
+        start("GATHERING", "凝血草");
+        after(90);
+        start("CRAFTING", "回血丹");
+        after(60);
+        UUID key = UUID.randomUUID();
+        var request = Map.of("type","HUNTING","targetCode","灰狼");
+        var opened = command("activities/start", request, key);
+        assertEquals(665, opened.at("/snapshot/activity/huntRound/costCenti").asInt());
+        assertEquals(500000, after(10).at("/snapshot/activity/progressPpm").asInt());
+        assertEquals(9335, after(10).at("/snapshot/supplyCenti").asInt());
+        assertEquals(opened, command("activities/start", request, key));
+        var stopped = after(280).path("snapshot");
+        assertEquals("15", stopped.path("wolfKills").asText());
+        assertEquals(25, stopped.path("supplyCenti").asInt());
+        assertEquals("CULTIVATION", stopped.at("/activity/type").asText());
+        assertEquals(25, after(1).at("/snapshot/supplyCenti").asInt());
+    }
+
     @Test void abortedBatchDoesNotLeakAndOriginalIntentReplaysFromDisk() throws Exception {
         create();
         var key = UUID.randomUUID();

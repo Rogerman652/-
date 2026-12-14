@@ -48,6 +48,7 @@ public class ApiDocumentation {
                 case "/api/characters/me" -> new ObjectSchema().addProperty("snapshot", snapshot().nullable(true));
                 case "/api/characters" -> new ObjectSchema().addProperty("created", new BooleanSchema())
                         .addProperty("snapshot", snapshot());
+                case "/api/arts/learn", "/api/arts/equip" -> new ObjectSchema().addProperty("snapshot", snapshot());
                 default -> null;
             };
             var responses = op.getResponses();
@@ -60,6 +61,18 @@ public class ApiDocumentation {
             if (path.equals("/api/auth/register")) errors.put("409", "ACCOUNT_TAKEN");
             if (path.matches("/api/auth/(login|recover|recovery-code)")) errors.put("401", "INVALID_CREDENTIALS");
             if (path.matches("/api/auth/(login|recover)")) errors.put("409", "ALREADY_SIGNED_IN");
+            if (path.startsWith("/api/arts/")) {
+                var body = new ObjectSchema().addProperty("targetCode", new StringSchema().example("铁壁诀"));
+                body.addRequiredItem("targetCode");
+                body.setAdditionalProperties(false);
+                op.getRequestBody().setContent(new Content().addMediaType("application/json", new MediaType().schema(body)));
+                op.getParameters().stream().filter(p -> "Idempotency-Key".equals(p.getName())).forEach(p -> p.setRequired(true));
+                errors.put("202", "SETTLING");
+                errors.put("404", "RESOURCE_NOT_FOUND");
+                errors.put("409", "IDEMPOTENCY_CONFLICT");
+                errors.put("422", "REQUIREMENT_NOT_MET");
+                errors.put("503", "CONFIG_UNAVAILABLE");
+            }
             errors.put("500", "INTERNAL_ERROR");
             errors.forEach((status, code) -> responses.addApiResponse(status,
                     response(code, new ObjectSchema().nullable(true), code)));
@@ -70,19 +83,61 @@ public class ApiDocumentation {
         var snapshot = new ObjectSchema();
         for (String key : new String[]{"characterId", "worldCode", "name", "stateVersion", "realm",
                 "stage", "equippedMethod", "equippedSkill"}) snapshot.addProperty(key, new StringSchema());
+        var attributes = attributes();
+        var method = methodSchema();
+        return snapshot.addProperty("attributes", attributes)
+                .addProperty("methodCatalog", new MapSchema().additionalProperties(method))
+                .addProperty("wolfKills", new StringSchema())
+                .addProperty("arts", new MapSchema().additionalProperties(new ObjectSchema()
+                        .addProperty("level", new IntegerSchema()).addProperty("xp", new StringSchema())
+                        .addProperty("requiredXp", new StringSchema()).addProperty("effectPpm", new IntegerSchema())
+                        .addProperty("nextEffectPpm", new IntegerSchema()).addProperty("cost", new IntegerSchema())
+                        .addProperty("cooldownMs", new IntegerSchema())))
+                .addProperty("settledAtMs", new IntegerSchema().format("int64"))
+                .addProperty("talents", new MapSchema().additionalProperties(new IntegerSchema()))
+                .addProperty("tools", new ArraySchema().items(new StringSchema()))
+                .addProperty("activity", new ObjectSchema().nullable(true))
+                .addProperty("defaultActivity", new ObjectSchema().nullable(true))
+                .addProperty("availableActivities", activityOptions());
+    }
+
+    private static ObjectSchema attributes() {
         var attributes = new ObjectSchema();
         for (String key : new String[]{"hp", "maxHp", "qi", "maxQi", "attack", "defense", "attackIntervalMs",
                 "critChancePpm", "critMultiplierPpm", "dodgePpm"}) attributes.addProperty(key, new IntegerSchema());
         for (String key : new String[]{"cultivation", "requiredCultivation", "reserve", "cultivationPerMinute"}) {
             attributes.addProperty(key, new StringSchema());
         }
-        return snapshot.addProperty("attributes", attributes)
-                .addProperty("settledAtMs", new IntegerSchema().format("int64"))
-                .addProperty("talents", new MapSchema().additionalProperties(new IntegerSchema()))
-                .addProperty("tools", new ArraySchema().items(new StringSchema()))
-                .addProperty("activity", new ObjectSchema().nullable(true))
-                .addProperty("defaultActivity", new ObjectSchema().nullable(true))
-                .addProperty("availableActivities", new ArraySchema().items(new ObjectSchema()
+        var growth = new ObjectSchema();
+        for (String key : new String[]{"power","toxicity","refinePerMinute"})
+            growth.addProperty(key, new StringSchema());
+        for (String key : new String[]{"powerCap","powerPerPill","toxicityPerPill","toxicityLimit",
+                "meridianPpm","methodBonusPpm","powerBonusPpm","factorPpm"})
+            growth.addProperty(key, new IntegerSchema());
+        growth.addProperty("plateau", new BooleanSchema()).addProperty("storing", new BooleanSchema());
+        attributes.addProperty("growth", growth);
+        return attributes;
+    }
+
+    private static ObjectSchema methodSchema() {
+        var method = new ObjectSchema();
+        for (String key : new String[]{"grade","element","style","passive","stage","prerequisite"})
+            method.addProperty(key, new StringSchema());
+        for (String key : new String[]{"learned","available","stageMet"})
+            method.addProperty(key, new BooleanSchema());
+        for (String key : new String[]{"requiredLevel","ownedLevel","requiredKills","effectPpm","nextEffectPpm"})
+            method.addProperty(key, new IntegerSchema());
+        for (String key : new String[]{"bonuses","nextBonuses","skill"})
+            method.addProperty(key, new MapSchema().additionalProperties(new IntegerSchema()));
+        method.addProperty("materials", new ArraySchema().items(new ObjectSchema()
+                .addProperty("itemCode", new StringSchema()).addProperty("required", new StringSchema())
+                .addProperty("owned", new StringSchema()).addProperty("shortage", new StringSchema())));
+        method.addProperty("after", attributes().nullable(true));
+        return method;
+    }
+
+    private static Schema<?> activityOptions() {
+        return new ArraySchema().items(new ObjectSchema()
                         .addProperty("type", new StringSchema())
                         .addProperty("targetCode", new StringSchema().nullable(true))
                         .addProperty("skill", new StringSchema())
@@ -91,7 +146,7 @@ public class ApiDocumentation {
                         .addProperty("quantity", new IntegerSchema())
                         .addProperty("inputs", new ObjectSchema())
                         .addProperty("rareItem", new StringSchema().nullable(true))
-                        .addProperty("unlocked", new BooleanSchema())));
+                        .addProperty("unlocked", new BooleanSchema()));
     }
 
     private static ApiResponse response(String description, Schema<?> data, String code) {

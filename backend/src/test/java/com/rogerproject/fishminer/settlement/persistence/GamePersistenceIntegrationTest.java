@@ -85,6 +85,18 @@ class GamePersistenceIntegrationTest {
             var first = create(player, world);
             var another = create(player(), world);
             assertEquals(first.characterId, repository.find(player, true).characterId);
+            assertTrue(engine.advance(second, config.releases().lastKey()));
+            second.wolfKills = 20;
+            second.power = new Fraction(123, 7);
+            second.toxicity = new Fraction(55, 4);
+            second.arts.put("赤炎诀", new GameState.Progress());
+            second.equippedMethod = "赤炎诀";
+            second.stateVersion++;
+            repository.save(second);
+            assertEquals(0, repository.find(player, true).wolfKills);
+            assertEquals(Fraction.ZERO, repository.find(player, true).power);
+            assertEquals(Fraction.ZERO, repository.find(player, true).toxicity);
+            assertFalse(repository.find(player, true).arts.containsKey("赤炎诀"));
             gather(first);
             assertTrue(engine.advance(first, MIDNIGHT - 15_000));
             first.catchupTargetAtMs = MIDNIGHT;
@@ -117,6 +129,160 @@ class GamePersistenceIntegrationTest {
                     Integer.class, other, second.characterId));
             assertEquals(0, db.queryForObject("SELECT count(*) FROM settlement_segment WHERE world_id=?", Integer.class, other));
         });
+    }
+
+    @Test
+    void concurrentPillAndRollbackPreserveOneDose() throws Exception {
+        long now = config.releases().lastKey();
+        var pill = new GameState.Stack();
+        pill.itemCode = "聚灵丹";
+        pill.quantity = 1;
+        UUID owner = transactions.execute(tx -> {
+            UUID id = player();
+            var state = create(id, world);
+            assertTrue(engine.advance(state, now));
+            state.inventory.add(pill);
+            state.stateVersion++;
+            repository.save(state);
+            return id;
+        });
+        var input = json.createObjectNode().put("stackId",pill.stackId.toString()).put("quantity","1");
+        transactions.executeWithoutResult(tx -> {
+            var state = repository.find(owner, true);
+            engine.execute(state, "inventory/use", input);
+            state.stateVersion++;
+            repository.save(state);
+            assertEquals(new Fraction(500), repository.find(owner,true).power);
+            tx.setRollbackOnly();
+        });
+        var barrier = new CyclicBarrier(2);
+        Callable<Boolean> use = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            return transactions.execute(tx -> {
+                var state = repository.find(owner, true);
+                try {
+                    engine.execute(state, "inventory/use", input);
+                } catch (com.rogerproject.fishminer.settlement.domain.GameRejection missing) {
+                    assertEquals("RESOURCE_NOT_FOUND", missing.code);
+                    return false;
+                }
+                engine.execute(state, "activities/start", json.createObjectNode().put("type","CULTIVATION"));
+                assertTrue(engine.advance(state, now + 1));
+                state.stateVersion++;
+                repository.save(state);
+                return true;
+            });
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = pool.invokeAll(List.of(use, use));
+            assertNotEquals(results.get(0).get(), results.get(1).get());
+        }
+        transactions.executeWithoutResult(tx -> {
+            var state = repository.find(owner,true);
+            assertEquals(new Fraction(500).sub(new Fraction(25,60000)), state.power);
+            assertEquals(new Fraction(15).sub(new Fraction(1,60000)), state.toxicity);
+            assertFalse(state.inventory.stream().anyMatch(i -> "聚灵丹".equals(i.itemCode)));
+        });
+    }
+
+    @Test
+    void concurrentHuntCommitsOnceAndRetainsIdleSupply() throws Exception {
+        long cut = config.releases().lastKey();
+        UUID owner = transactions.execute(tx -> {
+            UUID id = player();
+            var state = create(id, world);
+            assertTrue(engine.advance(state, cut));
+            var pill = new GameState.Stack();
+            pill.itemCode = "回血丹";
+            pill.quantity = 1;
+            state.inventory.add(pill);
+            engine.execute(state, "activities/start",
+                    json.createObjectNode().put("type","HUNTING").put("targetCode","灰狼"));
+            state.stateVersion++;
+            repository.save(state);
+            return id;
+        });
+        var barrier = new CyclicBarrier(2);
+        Callable<Void> sync = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            transactions.executeWithoutResult(tx -> {
+                var state = repository.find(owner,true);
+                assertEquals(665, state.activity.huntRound.costCenti());
+                assertTrue(engine.advance(state, cut + 20000));
+                state.stateVersion++;
+                repository.save(state);
+            });
+            return null;
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            for (var result : pool.invokeAll(List.of(sync, sync))) result.get();
+        }
+        transactions.executeWithoutResult(tx -> {
+            var state = repository.find(owner,true);
+            assertEquals(1, state.wolfKills);
+            assertEquals(9335, state.supplyCenti);
+            assertFalse(state.inventory.stream().anyMatch(i -> "回血丹".equals(i.itemCode)));
+            engine.execute(state,"activities/stop",json.createObjectNode().put("activityId",state.activity.activityId.toString()));
+            state.stateVersion++;
+            repository.save(state);
+            var idle = repository.find(owner,true);
+            assertNull(idle.activity);
+            assertEquals(9335, idle.supplyCenti);
+        });
+    }
+
+    @Test
+    void concurrentMethodLearningAndSlotRollback() throws Exception {
+        UUID id = transactions.execute(tx -> {
+            UUID player = player();
+            var state = create(player, world);
+            assertTrue(engine.advance(state, config.releases().lastKey()));
+            state.stageIndex = 1;
+            state.wolfKills = 20;
+            var hides = new GameState.Stack();
+            hides.itemCode = "魔兽皮";
+            hides.quantity = 25;
+            state.inventory.add(hides);
+            state.stateVersion++;
+            repository.save(state);
+            return player;
+        });
+        var barrier = new CyclicBarrier(2);
+        var target = json.createObjectNode().put("targetCode","赤炎诀");
+        Callable<Boolean> learn = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            return transactions.execute(tx -> {
+                var state = repository.find(id, true);
+                try {
+                    engine.execute(state, "arts/learn", target);
+                } catch (com.rogerproject.fishminer.settlement.domain.GameRejection ex) {
+                    assertEquals("已学习该功法", ex.getMessage());
+                    return false;
+                }
+                engine.execute(state, "arts/equip", target);
+                state.stateVersion++;
+                repository.save(state);
+                return true;
+            });
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(learn);
+            var second = pool.submit(learn);
+            assertNotEquals(first.get(20,TimeUnit.SECONDS), second.get(20,TimeUnit.SECONDS));
+        }
+        transactions.executeWithoutResult(tx -> {
+            var state = repository.find(id, true);
+            assertEquals(20, state.wolfKills);
+            assertEquals(15, state.inventory.stream().filter(i -> i.itemCode.equals("魔兽皮")).findFirst().orElseThrow().quantity);
+            assertEquals("赤炎诀", state.equippedMethod);
+            engine.execute(state, "arts/equip", json.createObjectNode().put("targetCode","纳气诀"));
+            state.stateVersion++;
+            repository.save(state);
+            assertEquals("纳气诀", repository.find(id, true).equippedMethod);
+            tx.setRollbackOnly();
+        });
+        transactions.executeWithoutResult(tx ->
+                assertEquals("赤炎诀", repository.find(id, false).equippedMethod));
     }
 
     @Test

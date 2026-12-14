@@ -62,6 +62,7 @@ public class GameRepository {
         if (mapper.saveStacks(state, items) != state.inventory.size()) {
             throw new IllegalStateException("物品实例归属或变体不匹配");
         }
+        mapper.clearPreviousMethod(state);
         mapper.saveProgress(state, encode(state.skills), encode(state.mastery),
                 encode(state.arts), encode(state.learnedRecipes));
         mapper.saveCombat(state);
@@ -79,10 +80,13 @@ public class GameRepository {
     }
 
     private ObjectNode activityPayload(GameState state) {
-        ObjectNode payload = json.createObjectNode().put("format", 1);
+        ObjectNode payload = json.createObjectNode().put("format", 1).put("supplyCenti", state.supplyCenti);
+        payload.set("power", json.valueToTree(state.power));
+        payload.set("toxicity", json.valueToTree(state.toxicity));
         var a = state.activity;
         if (a == null) return payload;
         payload.set("gains", json.valueToTree(a.gains));
+        if (a.huntRound != null) payload.set("huntRound", json.valueToTree(a.huntRound));
         payload.set("events", json.valueToTree(a.events));
         return payload.put("enemyHp", a.enemyHp).put("nextPlayerAtMs", a.nextPlayerAtMs)
                 .put("nextEnemyAtMs", a.nextEnemyAtMs).put("respawnAtMs", a.respawnAtMs)

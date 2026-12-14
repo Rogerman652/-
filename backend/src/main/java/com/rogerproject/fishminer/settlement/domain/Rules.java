@@ -16,7 +16,16 @@ final class Rules {
     final JsonNode c;
     final Draw draw;
 
+    private final String methodName;
+    private final JsonNode method;
+
     Rules(GameState s, JsonNode config, Draw draw) {
+        this(s, config, draw, s.equippedMethod);
+    }
+
+    Rules(GameState s, JsonNode config, Draw draw, String methodName) {
+        this.methodName = methodName;
+        this.method = config.path("arts").path(methodName);
         this.s = s;
         this.c = config;
         this.draw = draw;
@@ -71,6 +80,36 @@ final class Rules {
         if (report) gain(st.quality == null ? itemCode : st.quality + itemCode, new Fraction(n));
     }
 
+    int methodLevel() {
+        var progress = s.arts.get(methodName);
+        return progress == null ? 1 : progress.level;
+    }
+
+    long methodBonus(int level) {
+        return method.path("bonusPpm").asLong() + (level - 1) * method.path("perLevelPpm").asLong();
+    }
+
+    long passive(String key) { return method.path("passive").path(key).asLong(); }
+
+    long bonus(String key, int level) {
+        var value = method.path("stats").path(key);
+        return value.path("base").asLong() + (level - 1) * value.path("step").asLong();
+    }
+
+    long combatStat(String key) {
+        long value = c.path("base").path(key).asLong() + bonus(key, methodLevel()) + passive(key);
+        return key.equals("critMultiplierPpm") ? Math.max(PPM, value) : Math.min(PPM, value);
+    }
+
+    Map<String,Long> skill() {
+        var skill = c.path("arts").path("碎石掌");
+        long multiplier = skill.path("multiplierPpm").asLong()
+                + (s.arts.get("碎石掌").level - 1) * skill.path("perLevelPpm").asLong();
+        return Map.of("effectPpm", multiplier + bonus("skill", methodLevel()),
+                "cost", skill.path("cost").asLong() - passive("costReduction"),
+                "cooldownMs", skill.path("cooldownMs").asLong() - passive("cooldownReductionMs"));
+    }
+
     long stat(String key) { return stat(key, null, null); }
 
     long stat(String key, Stack omit, Stack wear) {
@@ -79,8 +118,9 @@ final class Rules {
             if (st.slot != null && st != omit && key.equals(st.stat)) n += st.value;
         }
         if (wear != null && key.equals(wear.stat)) n += wear.value;
-        if (key.equals("maxHp") || key.equals("defense")) n = n * (100 + talent("根骨")) / 100;
-        return n;
+        long ratio = PPM + bonus(key, methodLevel());
+        if (key.equals("maxHp") || key.equals("defense")) ratio += talent("根骨") * 10_000L;
+        return n * ratio / PPM;
     }
 
     void clamp() {
@@ -88,9 +128,8 @@ final class Rules {
         s.qi = Math.min(s.qi, stat("maxQi"));
     }
 
-    Fraction perMinute() {
-        var art = c.path("arts").path("纳气诀");
-        long bonus = art.path("bonusPpm").asLong() + (s.arts.get("纳气诀").level - 1) * art.path("perLevelPpm").asLong();
+    Fraction basePerMinute() {
+        long bonus = methodBonus(methodLevel());
         if (s.buffUntilMs > s.settledAtMs) bonus += item("凝神丹").path("value").asLong();
         return new Fraction(stage().path("rate").asLong() * (PPM + bonus + talent("资质") * 10_000L), PPM);
     }
@@ -102,12 +141,17 @@ final class Rules {
         for (var key : List.of("maxHp", "maxQi", "attack", "defense")) m.put(key, stat(key, omit, wear));
         m.put("hp", Math.min(s.hp, (Long) m.get("maxHp")));
         m.put("qi", Math.min(s.qi, (Long) m.get("maxQi")));
-        for (var key : List.of("attackIntervalMs", "critChancePpm", "critMultiplierPpm", "dodgePpm"))
-            m.put(key, c.path("base").path(key).asInt());
+        m.put("attackIntervalMs", c.path("base").path("attackIntervalMs").asInt());
+        for (var key : List.of("critChancePpm", "critMultiplierPpm", "dodgePpm"))
+            m.put(key, (int) combatStat(key));
         m.put("cultivation", Long.toString(s.cultivation.floor()));
         m.put("requiredCultivation", stage().path("required").asText());
         m.put("reserve", Long.toString(s.reserve.floor()));
-        m.put("cultivationPerMinute", perMinute().decimal());
+        if (c.has("growth")) {
+            var growth = new Growth(this);
+            m.put("growth", growth.view());
+            m.put("cultivationPerMinute", growth.rate.decimal());
+        } else m.put("cultivationPerMinute", basePerMinute().decimal());
         return m;
     }
 
@@ -130,6 +174,8 @@ final class Rules {
     JsonNode recipe(Target t) {
         return c.path("GATHERING".equals(t.type) ? "gathering" : "recipes").path(t.targetCode);
     }
+    boolean roundHunt() { return c.path("monsters").path("灰狼").has("minSupply"); }
+
     boolean periodic(Target t) { return "GATHERING".equals(t.type) || "CRAFTING".equals(t.type); }
 
     boolean unlocked(Target t) {
@@ -149,6 +195,11 @@ final class Rules {
 
     String reason(Target t) {
         if (!valid(t)) return "目标已下架";
+        if ("HUNTING".equals(t.type) && roundHunt()) {
+            var hunt = new Hunting(this);
+            var round = same(t) ? s.activity.huntRound : hunt.plan(t.targetCode);
+            if (!hunt.available(round)) return "缺药停战：回血丹";
+        }
         if (!unlocked(t)) return "技能等级或配方尚未解锁";
         if (periodic(t)) {
             var def = recipe(t);
@@ -188,6 +239,7 @@ final class Rules {
         result.put("qualityPpm", Map.of());
         result.put("nextReward", "");
         result.put("effect", "");
+        if ("HUNTING".equals(t.type) && roundHunt()) new Hunting(this).preview(t, result, missing);
         if (periodic(t)) new Production(this, t).preview(result, missing);
         return result;
     }
@@ -208,7 +260,10 @@ final class Rules {
         }
         s.activity = a;
         segment(s.settledAtMs, s.settledAtMs);
-        if ("HUNTING".equals(a.type)) new Combat(this).tick(true);
+        if ("HUNTING".equals(a.type)) {
+            if (roundHunt()) a.huntRound = new Hunting(this).plan(a.targetCode);
+            else new Combat(this).tick(true);
+        }
     }
 
     void stop(String cause, boolean auto) {
@@ -262,9 +317,13 @@ final class Rules {
         if (a == null) return end;
         Fraction delay;
         switch (a.type) {
-            case "HUNTING" -> { return new Combat(this).nextTime(end); }
-            case "CULTIVATION" -> delay = (full() ? cap().sub(s.reserve).mul(2) : required().sub(s.cultivation))
-                    .mul(60_000).div(perMinute());
+            case "HUNTING" -> {
+                if (!roundHunt()) return new Combat(this).nextTime(end);
+                delay = Fraction.ONE.sub(a.progress).mul(a.huntRound.periodMs());
+            }
+            case "CULTIVATION" -> delay = c.has("growth") ? new Growth(this).durationMs()
+                    : (full() ? cap().sub(s.reserve).mul(2) : required().sub(s.cultivation))
+                    .mul(60_000).div(basePerMinute());
             case "STUDY" -> {
                 var p = s.arts.get(a.targetCode);
                 delay = new Fraction(Progression.requiredXp(true, false, false, p.level)).sub(p.xp).div(studyRate());
@@ -286,9 +345,24 @@ final class Rules {
         while (s.activity != null && remaining.compareTo(Fraction.ZERO) > 0) {
             a = s.activity;
             count++;
-            if (a.type.equals("HUNTING")) break;
-            if (a.type.equals("CULTIVATION")) {
-                Fraction normal = perMinute().div(60_000);
+            if (a.type.equals("HUNTING")) {
+                if (!roundHunt()) break;
+                var need = Fraction.ONE.sub(a.progress).mul(a.huntRound.periodMs());
+                if (remaining.compareTo(need) < 0) {
+                    a.progress = a.progress.add(remaining.div(a.huntRound.periodMs()));
+                    break;
+                }
+                remaining = remaining.sub(need);
+                s.settledAtMs = end;
+                a.progress = Fraction.ZERO;
+                if (remaining.equals(Fraction.ZERO)) segment(end, end);
+                new Hunting(this).complete();
+            } else if (a.type.equals("CULTIVATION") && c.has("growth")) {
+                remaining = new Growth(this).accrue(remaining);
+                // 同一毫秒内先处理完换档后的余量，避免提前移除到期增益。
+                if (!full() || s.reserve.compareTo(cap()) < 0) continue;
+            } else if (a.type.equals("CULTIVATION")) {
+                Fraction normal = basePerMinute().div(60_000);
                 Fraction potential = remaining.mul(normal);
                 Fraction accepted = cultivation(potential, true);
                 remaining = potential.sub(accepted).div(normal);

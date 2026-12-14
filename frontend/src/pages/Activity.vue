@@ -7,7 +7,10 @@ import type { ActivityType, Preview } from '../types'
 import { names, target, label, percent, owned, same } from '../format'
 import GamePanel from '../components/GamePanel.vue'
 import ProgressBar from '../components/ProgressBar.vue'
+import CultivationGrowth from '../components/CultivationGrowth.vue'
 import GameButton from '../components/GameButton.vue'
+import MethodLibrary from '../components/MethodLibrary.vue'
+import Hunting from '../components/Hunting.vue'
 import Battle from '../components/Battle.vue'
 import Breakthrough from '../components/Breakthrough.vue'
 import InkIcon from '../components/InkIcon.vue'
@@ -16,6 +19,7 @@ const route = useRoute(),
   game = useGame()
 const s = computed(() => game.saved!)
 const a = computed(() => s.value.attributes)
+const library = computed(() => props.type === 'STUDY' && !!s.value.methodCatalog?.[s.value.equippedMethod])
 const items = computed(() => s.value.availableActivities.filter((t) => t.type === props.type))
 const selected = computed(
   () => items.value.find((t) => t.targetCode === route.query.target) ?? items.value[0],
@@ -40,7 +44,7 @@ watch(
     const old = previous?.[0]
     const token = ++attempt
     if (code !== old) preview.value = undefined
-    if (!selected.value) return
+    if (library.value || !selected.value) return
     const data = await game.query<Preview>('/activities/preview', target(selected.value))
     if (token === attempt) preview.value = data
   },
@@ -57,7 +61,8 @@ async function start() {
 }
 </script>
 <template>
-  <GamePanel :title="type === 'STUDY' ? '功法与斗技' : names[type]">
+  <MethodLibrary v-if="library" />
+  <GamePanel v-else :title="type === 'STUDY' ? '功法与斗技' : names[type]">
     <template v-if="items.length > 1">
       <div v-for="group in groups" :key="group" class="options">
         <h3 v-if="group">{{ group }}</h3>
@@ -78,7 +83,7 @@ async function start() {
             <small v-if="item.level && group"
               >Lv.{{ item.level }} · {{ item.unlocked ? '已解锁' : '未解锁' }}</small
             >
-            <small v-if="item.periodMs"
+            <small v-if="item.periodMs && type !== 'HUNTING'"
               >基础 {{ item.periodMs / 1000 }} 秒 · 持有 {{ owned(s.inventory, item.targetCode!) }}</small
             >
             <small v-if="s.masteries[item.targetCode!]"
@@ -92,10 +97,13 @@ async function start() {
       <div v-if="type === 'CULTIVATION'">
         <ProgressBar title="修为" :value="a.cultivation" :max="a.requiredCultivation" />
         <ProgressBar title="储备" :value="a.reserve" :max="s.reserveCap" tone="qi" />
-        <p>
-          修炼效率 {{ a.cultivationPerMinute }} / 分钟。后期修为达标后转存储备，预计
-          {{ Number(a.cultivationPerMinute) / 2 }} / 分钟，储备满后自然结束。
+        <p v-if="a.growth?.storing">
+          储备增长 {{ Number(a.cultivationPerMinute) / 2 }} / 分钟，储备满后自然结束。
         </p>
+        <p v-else>修炼效率 {{ a.cultivationPerMinute }} / 分钟。后期修为达标后转存储备，储备满后自然结束。
+          <template v-if="!a.growth">预计储备增长 {{ Number(a.cultivationPerMinute) / 2 }} / 分钟。</template>
+        </p>
+        <CultivationGrowth v-if="a.growth" :growth="a.growth" :active="active" />
       </div>
       <h3 v-else>{{ selected.targetCode }}</h3>
       <template v-if="skill">
@@ -131,11 +139,14 @@ async function start() {
         <span v-else><InkIcon :code="code" />{{ code }}</span>
         <span>每轮 {{ n }} · 持有 {{ owned(s.inventory, code) }}</span>
       </div>
-      <Battle v-if="type === 'HUNTING'" :now="now" />
+      <template v-if="type === 'HUNTING'">
+        <Hunting v-if="s.hunt" :snapshot="s" :hunt="s.hunt" :now="now" />
+        <Battle v-else :now="now" />
+      </template>
       <template v-if="preview">
         <p v-if="preview.nextReward">下一奖励 · {{ preview.nextReward }}</p>
         <p v-if="preview.effect">{{ preview.effect }}</p>
-        <template v-if="preview.periodMs > 0">
+        <template v-if="preview.periodMs > 0 && type !== 'HUNTING'">
           <div class="chips">
             <span>{{ Number((preview.periodMs / 1000).toFixed(3)) }} 秒 / 轮</span>
             <span>基础产出 × {{ selected.quantity }}</span>

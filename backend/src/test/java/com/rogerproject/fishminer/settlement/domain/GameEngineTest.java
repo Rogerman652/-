@@ -8,7 +8,7 @@ import static com.rogerproject.fishminer.settlement.domain.Rules.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.rogerproject.fishminer.gamedata.GameConfigFiles;
+import com.rogerproject.fishminer.gamedata.GameConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
@@ -23,7 +23,7 @@ class GameEngineTest {
     private Rules rules;
 
     @BeforeEach void init() {
-        config = (ObjectNode) GameConfigFiles.loadTest(Path.of("../game-config"));
+        config = (ObjectNode) GameConfig.forTests(Path.of("../game-config")).version("test-v2");
         reset(NO_EXTRA);
     }
 
@@ -44,6 +44,183 @@ class GameEngineTest {
     Stack give(String name, int quantity) {
         rules.give(name, quantity, 0, false);
         return s.inventory.stream().filter(i -> i.slot == null && i.itemCode.equals(name)).findFirst().orElseThrow();
+    }
+
+    private void equip(String name) {
+        s.arts.putIfAbsent(name, new Progress());
+        command("arts/equip", "targetCode", name);
+    }
+
+    @Test void catalogConditionsAndAllThirteenMethods() {
+        assertEquals(Set.of("纳气诀","碎石掌"), s.arts.keySet());
+        assertEquals(13, engine.methodCatalog(s).size());
+        assertThrows(GameRejection.class, () -> start("STUDY", "铁壁诀"));
+        assertThrows(GameRejection.class, () -> command("arts/equip","targetCode","铁壁诀"));
+        give("魔兽皮", 10);
+        s.stageIndex = 1;
+        s.wolfKills = 19;
+        assertThrows(GameRejection.class, () -> command("arts/learn","targetCode","赤炎诀"));
+        assertEquals(10, rules.owned("魔兽皮"));
+        s.wolfKills++;
+        command("arts/learn","targetCode","赤炎诀");
+        assertEquals(0, rules.owned("魔兽皮"));
+        assertEquals("纳气诀", s.equippedMethod);
+        start("STUDY","赤炎诀");
+        at(1_800_000);
+        assertEquals(3, s.arts.get("赤炎诀").level);
+        assertEquals(1, s.arts.get("纳气诀").level);
+        s.stageIndex = 4;
+        give("一阶魔核", 10);
+        assertThrows(GameRejection.class, () -> command("arts/learn","targetCode","烈焰诀"));
+        assertEquals(10, rules.owned("一阶魔核"));
+        for (String name : engine.methodCatalog(s).keySet()) {
+            var def = config.path("arts").get(name);
+            if (!s.arts.containsKey(name)) {
+                for (var input : def.path("inputs").properties()) give(input.getKey(), input.getValue().asInt());
+                command("arts/learn","targetCode",name);
+            }
+            s.arts.get(name).level = 10;
+            var preview = JSON.valueToTree(engine.methodCatalog(s)).path(name);
+            equip(name);
+            assertEquals(preview.get("after"), JSON.valueToTree(engine.attributes(s)));
+            assertEquals(preview.get("skill"), JSON.valueToTree(engine.skill(s)));
+        }
+        assertEquals(14, s.arts.size());
+        assertEquals("89.1", engine.attributes(s).get("cultivationPerMinute"));
+    }
+
+    @Test void prerequisiteAndCraftingMaterialLocks() {
+        s.stageIndex = 3;
+        give("聚灵草",20);
+        assertThrows(GameRejection.class, () -> command("arts/learn","targetCode","聚元诀"));
+        assertEquals(20,rules.owned("聚灵草"));
+        start("CRAFTING","回气丹");
+        at(10_000);
+        s.arts.get("纳气诀").level = 3;
+        command("arts/learn","targetCode","聚元诀");
+        assertEquals(0,rules.owned("聚灵草"));
+        assertEquals("CULTIVATION",s.activity.type);
+        assertEquals(0,rules.owned("回气丹"));
+    }
+
+    @Test void switchDoesNotHealOrResetAndKeepsOldRate() {
+        start("CULTIVATION", null);
+        at(60_000);
+        var id = s.activity.activityId;
+        equip("聚元诀");
+        assertEquals(id, s.activity.activityId);
+        assertEquals(100, s.hp);
+        at(120_000);
+        assertEquals(new Fraction(684,5), s.cultivation);
+        s.hp = 105;
+        s.qi = 52;
+        equip("奔雷诀");
+        assertEquals(100, s.hp);
+        assertEquals(50, s.qi);
+        start("HUNTING", "灰狼");
+        at(122_000);
+        assertEquals(43, s.qi);
+        assertEquals(127_000, s.skillReadyAtMs);
+        assertEquals(10, s.activity.enemyHp);
+        equip("纳气诀");
+        assertEquals(43, s.qi);
+        assertEquals(127_000, s.skillReadyAtMs);
+        assertEquals(124_000, s.activity.nextPlayerAtMs);
+    }
+
+    @Test void fireFollowAndReflectionCannotDoubleKill() {
+        reset((seed,n,key) -> key.equals("critical") ? 0 : 999999);
+        equip("烈焰诀");
+        start("HUNTING","灰狼");
+        at(2_000);
+        assertEquals(3, s.activity.enemyHp);
+        reset((seed,n,key) -> key.equals("follow") ? 0 : 999999);
+        equip("御风诀");
+        s.qi = 0;
+        start("HUNTING","灰狼");
+        at(2_000);
+        assertEquals(10, s.activity.enemyHp);
+        at(4_000);
+        assertEquals(1, s.wolfKills);
+        assertEquals(1, rules.owned("魔兽皮"));
+        for (long hp : List.of(100L, 1L)) {
+            reset(NO_EXTRA);
+            equip("玄岩诀");
+            s.hpThresholdPct = 0;
+            s.hp = hp;
+            start("HUNTING","灰狼");
+            at(2_000);
+            s.activity.enemyHp = 2;
+            at(3_000);
+            assertEquals(hp == 1 ? 0 : 1, s.wolfKills);
+            assertEquals(s.wolfKills, rules.owned("魔兽皮"));
+        }
+    }
+
+    @Test void healingReductionAndRewardFractions() {
+        equip("铁壁诀");
+        start("HUNTING","灰狼");
+        at(3_000);
+        assertEquals(94, s.hp);
+        reset(NO_EXTRA);
+        equip("枯木回春诀");
+        s.stageIndex = 3;
+        start("HUNTING","灰狼");
+        at(2_000);
+        assertEquals(101, s.hp);
+        at(4_000);
+        assertEquals(101 - 4 + 4, s.hp);
+        reset(NO_EXTRA);
+        equip("混元诀");
+        start("HUNTING","灰狼");
+        at(6_000);
+        assertEquals(new Fraction(12,5), s.cultivation);
+    }
+
+    @Test void everyStyleHasIdenticalOfflineAndSplitResults() throws Exception {
+        for (String name : engine.methodCatalog(s).keySet()) {
+            reset(Draw::sample);
+            equip(name);
+            s.stageIndex = 4;
+            s.hpThresholdPct = 0;
+            start("HUNTING","灰狼");
+            var split = JSON.readValue(JSON.writeValueAsBytes(s), GameState.class);
+            at(60_000);
+            for (int i = 1; i <= 60; i++) assertTrue(engine.advance(split, i * 1000L));
+            assertEquals(s.cultivation, split.cultivation, name);
+            assertEquals(s.hp, split.hp, name);
+            assertEquals(s.qi, split.qi, name);
+            assertEquals(s.wolfKills, split.wolfKills, name);
+            assertEquals(JSON.valueToTree(s.activity), JSON.valueToTree(split.activity), name);
+            assertEquals(s.inventory.stream().map(i -> i.itemCode + i.quantity).toList(),
+                    split.inventory.stream().map(i -> i.itemCode + i.quantity).toList(), name);
+        }
+    }
+
+    @Test void legacyCombatUsesOldCostUntilReleaseAndNeverReplaysKills() {
+        var timeline = com.rogerproject.fishminer.gamedata.GameConfig.forTests(Path.of("../game-config")).releases();
+        var engine = new GameEngine(timeline, () -> 0L, 10_000, NO_EXTRA);
+        long cut = timeline.entrySet().stream().filter(e -> "test-v2".equals(e.getValue().path("version").asText()))
+                .findFirst().orElseThrow().getKey();
+        var state = engine.newGame(cut - 7_000);
+        engine.execute(state, "activities/start", JSON.createObjectNode().put("type","HUNTING").put("targetCode","灰狼"));
+        assertTrue(engine.advance(state, cut - 1));
+        assertEquals(40, state.qi);
+        assertEquals(0, state.wolfKills);
+        assertTrue(engine.advance(state, cut + 7_000));
+        assertEquals(31, state.qi);
+        assertEquals(1, state.wolfKills);
+        assertEquals(2, state.activity.kills);
+
+        var old = engine.newGame(cut - 1);
+        old.settledAtMs = cut + 60_000;
+        old.arts.get("纳气诀").level = 3;
+        old.arts.get("纳气诀").xp = new Fraction(1,2);
+        assertTrue(engine.advance(old, old.settledAtMs));
+        assertEquals("test-v2",old.configVersion);
+        assertEquals(new Fraction(1,2),old.arts.get("纳气诀").xp);
+        assertEquals(50,old.qi);
+        assertEquals(53L, engine.attributes(old).get("maxQi"));
     }
 
     @Test void cultivationExactAndStops() {
@@ -266,7 +443,7 @@ class GameEngineTest {
         command("inventory/use","stackId",item.stackId,"quantity","1");
         at(midnight);
         assertEquals(93,s.hp);
-        assertEquals(40,s.qi);
+        assertEquals(43,s.qi);
         assertEquals(new Fraction(502),s.cultivation);
         assertEquals(new Fraction(2),s.activity.gains.get("修为"));
         assertEquals(1,rules.owned("魔兽皮"));

@@ -119,6 +119,46 @@ class GameConfigTest {
         }
     }
 
+    @Test void validateMethodReferencesAndPassives() throws IOException {
+        var target = Files.createDirectory(directory.resolve("test-v2"));
+        try (var files = Files.list(ROOT.resolve("test-v2"))) {
+            for (var file : files.toList()) Files.copy(file, target.resolve(file.getFileName()));
+        }
+        modify("test-v2", "arts.json", root -> object(root,"/arts/烈焰诀").put("prerequisite","烈焰诀"));
+        invalid("前置功法");
+        modify("test-v2", "arts.json", root -> {
+            object(root,"/arts/烈焰诀").put("prerequisite","赤炎诀");
+            object(root,"/arts/御风诀/passive").put("followChancePpm",1_000_001);
+        });
+        invalid("followChancePpm");
+    }
+
+    @Test void validateGrowthBoundaries() throws IOException {
+        var target = Files.createDirectory(directory.resolve("test-v4"));
+        try (var files = Files.list(ROOT.resolve("test-v4"))) {
+            for (var file : files.toList()) Files.copy(file, target.resolve(file.getFileName()));
+        }
+        modify("test-v4", "growth.json", root -> object(root,"/growth/steps/1").put("atPct",0));
+        invalid("atPct");
+        modify("test-v4", "growth.json", root -> {
+            object(root,"/growth/steps/1").put("atPct",20);
+            object(root,"/growth/toxicity/2").put("factorPpm",0);
+        });
+        invalid("factorPpm");
+    }
+
+    @Test void validateHuntDurationAndPassives() throws IOException {
+        var target = Files.createDirectory(directory.resolve("test-v3"));
+        try (var files = Files.list(ROOT.resolve("test-v3"))) {
+            for (var file : files.toList()) Files.copy(file, target.resolve(file.getFileName()));
+        }
+        modify("test-v3", "combat.json", root -> object(root,"/monsters/灰狼").put("minPeriodMs", 20001));
+        invalid("minPeriodMs");
+        modify("test-v3", "combat.json", root -> object(root,"/monsters/灰狼").put("minPeriodMs", 5000));
+        modify("test-v3", "arts.json", root -> object(root,"/arts/御风诀/passive").put("extraHidePpm", 1000001));
+        invalid("extraHidePpm");
+    }
+
     private void invalid(String message) {
         var exception = assertThrows(IllegalStateException.class, () -> GameConfig.forTests(directory));
         assertTrue(exception.getMessage().contains(message), exception::getMessage);

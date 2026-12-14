@@ -91,7 +91,10 @@ final class Production {
         return switch (itemCode) {
             case "回血丹" -> "恢复 " + value + " 点生命";
             case "回气丹" -> "恢复 " + value + " 点斗气";
-            case "聚灵丹" -> "获得 " + value + " 点基础修为，境界提高后收益衰减";
+            case "聚灵丹" -> r.c.has("growth")
+                    ? "药力 +" + Growth.dose(r) + "，丹毒 +" + r.c.path("growth").path("toxicityPerPill").asInt()
+                        + "，挂机修炼时炼化"
+                    : "获得 " + value + " 点基础修为，境界提高后收益衰减";
             case "凝神丹" -> "修炼效率 +" + bonus + "%，持续 " + item.path("durationMs").asLong() / 60_000 + " 分钟";
             case "聚气散" -> "突破斗者成功率增加 " + bonus + " 个百分点";
             case "铁剑" -> "基础攻击 +" + value + "，按品质提高";

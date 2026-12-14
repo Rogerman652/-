@@ -108,6 +108,36 @@ class GameFlowTest {
         assertEquals(before - 20, herbs());
     }
 
+    @Test void methodApiUsesSettledMaterialsAndReplaysOnce() throws Exception {
+        now = CONFIG.releases().lastKey();
+        var initial = sync().path("snapshot");
+        assertEquals(13, initial.path("methodCatalog").size());
+        assertEquals(2, initial.path("arts").size());
+        assertEquals(50, initial.at("/attributes/qi").asInt());
+        assertEquals(52, initial.at("/attributes/maxQi").asInt());
+        var target = Map.of("targetCode", "铁壁诀");
+        call("arts/learn", Map.of("targetCode","铁壁诀","playerId",player), UUID.randomUUID(), 400);
+        call("arts/equip", target, UUID.randomUUID(), 422);
+        call("arts/learn", Map.of("targetCode","碎石掌"), UUID.randomUUID(), 404);
+        var rejected = call("arts/learn", target, UUID.randomUUID(), 422);
+        assertEquals("5", rejected.at("/data/missing/0/shortage").asText());
+        state.stageIndex = 1;
+        action("activities/start", Map.of("type","GATHERING","targetCode","铁矿石"));
+        now += 450_000;
+        action("activities/start", Map.of("type","CRAFTING","targetCode","铁锭"));
+        now += 150_000;
+        UUID key = UUID.randomUUID();
+        var learned = call("arts/learn", target, key, 200).path("data");
+        assertEquals("纳气诀", learned.at("/snapshot/equippedMethod").asText());
+        assertEquals(learned, call("arts/learn", target, key, 200).path("data"));
+        call("arts/learn", target, UUID.randomUUID(), 422);
+        call("arts/equip", target, key, 409);
+        assertFalse(state.inventory.stream().anyMatch(i -> "铁锭".equals(i.itemCode)));
+        var equipped = action("arts/equip", target);
+        assertEquals("铁壁诀", equipped.at("/snapshot/equippedMethod").asText());
+        assertEquals(learned.at("/snapshot/methodCatalog/铁壁诀/after"), equipped.at("/snapshot/attributes"));
+    }
+
     private long herbs() {
         return state.inventory.stream().filter(i -> i.itemCode.equals("凝血草")).mapToLong(i -> i.quantity).sum();
     }

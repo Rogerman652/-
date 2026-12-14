@@ -6,12 +6,15 @@ import java.util.*;
 public final class GameState {
     public UUID characterId, playerId, worldId;
     public String name, configVersion;
+    public String equippedMethod = "纳气诀";
+    public long wolfKills, supplyCenti;
     public long stateVersion = 1, createdAtMs, settledAtMs, lastCompletedAtMs;
     public Long catchupTargetAtMs, offlineFromMs, offlineToMs;
     public boolean pendingResume;
     public long hp, qi;
     public int stageIndex, failures;
     public Fraction cultivation = Fraction.ZERO, reserve = Fraction.ZERO;
+    public Fraction power = Fraction.ZERO, toxicity = Fraction.ZERO;
     public Map<String,Integer> talents = new LinkedHashMap<>();
     public List<Stack> inventory = new ArrayList<>();
     public Map<String,Progress> skills = new TreeMap<>(), mastery = new TreeMap<>(), arts = new TreeMap<>();
@@ -52,9 +55,13 @@ public final class GameState {
         public long startedAtMs, roundNo, eventNo;
         public Fraction progress = Fraction.ZERO;
         public Map<String,Fraction> gains = new TreeMap<>();
+        public HuntRound huntRound;
         public long enemyHp, nextPlayerAtMs, nextEnemyAtMs, respawnAtMs, kills, eventSeq;
         public List<Event> events = new ArrayList<>();
     }
+
+    public record HuntRound(long periodMs, long costCenti, long rewardPpm,
+                            Map<String,Long> drops, long extraHidePpm) {}
 
     public record Event(long seq, long atMs, String type, String message, long amount) {}
 

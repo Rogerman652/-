@@ -39,6 +39,19 @@ class IdentityIntegrationTest {
 
     record Browser(Cookie cookie, String csrf) {}
 
+    @Test
+    void methodEndpointsPublishTheirRequestAndSnapshot() throws Exception {
+        var response = http.perform(get("/api/v3/api-docs")).andReturn().getResponse();
+        assertEquals(200, response.getStatus());
+        for (String action : List.of("learn","equip")) {
+            var contract = body(response).path("paths").path("/api/arts/" + action).path("post");
+            assertEquals("targetCode", contract.at("/requestBody/content/application~1json/schema/required/0").asText());
+            assertTrue(contract.path("responses").has("422"));
+            assertTrue(contract.at("/responses/200/content/application~1json/schema/properties/data/properties/snapshot/properties")
+                    .has("methodCatalog"));
+        }
+    }
+
     private Browser browser(MockHttpServletResponse response) throws Exception {
         assertEquals(200, response.getStatus());
         var header = response.getHeader("Set-Cookie");

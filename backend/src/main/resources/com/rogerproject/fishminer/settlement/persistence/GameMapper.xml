@@ -21,7 +21,9 @@
         SELECT jsonb_build_object(
             'format', a.payload->'format',
             'characterId',c.character_id, 'playerId',c.player_id, 'worldId',c.world_id,
-            'name',c.name, 'stageIndex',c.stage_id::int, 'configVersion',c.config_version,
+            'name',c.name, 'wolfKills',c.wolf_kills,
+            'equippedMethod',(SELECT art_id FROM character_art WHERE <include refid="sameCharacter"/> AND slot='METHOD'),
+            'stageIndex',c.stage_id::int, 'configVersion',c.config_version,
             'stateVersion',c.state_version, 'createdAtMs',(extract(epoch FROM c.created_at)*1000)::bigint,
             'hp',st.hp,'qi',st.qi,'talents',st.talents,
             'cultivation',jsonb_build_object('num',st.cultivation_num,'den',st.cultivation_den),
@@ -34,8 +36,11 @@
             'pendingResume',a.pending_resume,
             'defaultActivity',CASE WHEN a.default_kind IS NOT NULL THEN
                 jsonb_build_object('type',a.default_kind,'targetCode',a.default_target_id) END,
+            'supplyCenti',COALESCE((a.payload->>'supplyCenti')::bigint,0),
+            'power',COALESCE(a.payload->'power','{"num":0,"den":1}'::jsonb),
+            'toxicity',COALESCE(a.payload->'toxicity','{"num":0,"den":1}'::jsonb),
             'activity',CASE WHEN a.activity_id IS NOT NULL THEN
-                (a.payload - 'format') || jsonb_build_object(
+                (a.payload - 'format' - 'supplyCenti' - 'power' - 'toxicity') || jsonb_build_object(
                     'seed',a.rng_state->'seed','algorithmVersion',a.rng_state->'algorithmVersion',
                     'type',a.kind, 'targetCode',a.target_id, 'activityId',a.activity_id,
                     'startedAtMs',(extract(epoch FROM a.started_at)*1000)::bigint,
@@ -79,7 +84,7 @@
                 #{s.stateVersion},timestamptz 'epoch' + #{s.createdAtMs} * interval '1 ms')
     </insert>
     <update id="updateCharacter">
-        UPDATE game_character SET stage_id=#{s.stageIndex}::text, config_version=#{s.configVersion},
+        UPDATE game_character SET wolf_kills=#{s.wolfKills},stage_id=#{s.stageIndex}::text, config_version=#{s.configVersion},
                state_version=#{s.stateVersion}
         WHERE <include refid="owned"/> AND player_id=#{s.playerId}::uuid AND state_version=#{s.stateVersion} - 1
     </update>
@@ -144,6 +149,10 @@
         (value->>'level')::integer,(value#>>'{xp,num}')::numeric,(value#>>'{xp,den}')::numeric
     </sql>
     <sql id="updateXp">level=excluded.level,xp_num=excluded.xp_num,xp_den=excluded.xp_den</sql>
+    <update id="clearPreviousMethod">
+        UPDATE character_art SET slot=NULL
+        WHERE <include refid="owned"/> AND slot='METHOD' AND art_id &lt;&gt; #{s.equippedMethod}
+    </update>
     <insert id="saveProgress">
         WITH skills AS (
             INSERT INTO skill_progress (world_id,character_id,skill_id,level,xp_num,xp_den)
@@ -164,11 +173,11 @@
             ON CONFLICT DO NOTHING
         )
         INSERT INTO character_art (world_id,character_id,art_id,slot,level,xp_num,xp_den)
-        SELECT <include refid="owner"/>, key,CASE key WHEN '纳气诀' THEN 'METHOD' ELSE 'SKILL' END,
+        SELECT <include refid="owner"/>, key,CASE key WHEN #{s.equippedMethod} THEN 'METHOD' WHEN '碎石掌' THEN 'SKILL' END,
                <include refid="xp"/> FROM jsonb_each(#{arts}::jsonb)
-        ON CONFLICT (world_id,character_id,art_id) DO UPDATE SET <include refid="updateXp"/>
-        WHERE (character_art.level,character_art.xp_num,character_art.xp_den)
-            IS DISTINCT FROM (excluded.level,excluded.xp_num,excluded.xp_den)
+        ON CONFLICT (world_id,character_id,art_id) DO UPDATE SET slot=excluded.slot,<include refid="updateXp"/>
+        WHERE (character_art.slot,character_art.level,character_art.xp_num,character_art.xp_den)
+            IS DISTINCT FROM (excluded.slot,excluded.level,excluded.xp_num,excluded.xp_den)
     </insert>
     <insert id="saveCombat">
         WITH effects AS (
