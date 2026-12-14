@@ -15,8 +15,6 @@ deploy/backups/
 .vscode/
 *.iml
 .DS_Store
-demo/data/
-demo/build/
 /密码.txt
 credentials.env
 *.pem

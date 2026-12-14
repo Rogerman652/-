@@ -1,4 +1,5 @@
-# Private SSH-only deployment. No builds on the game host.
+# Cloud deployment. No builds on the game host.
+# Bind address and public origin come from public.env (FM_WEB_BIND, FM_PUBLIC_ORIGIN).
 services:
   db:
     image: fishminer-cloud-db:${FM_DB_TAG:?missing database image}
@@ -15,8 +16,11 @@ services:
       SERVER_SHUTDOWN: graceful
       SPRINGDOC_API_DOCS_ENABLED: "false"
       SPRINGDOC_SWAGGER_UI_ENABLED: "false"
+      PUBLIC_ORIGIN: "${FM_PUBLIC_ORIGIN:-http://localhost:8081}"
   web:
     build: !reset null
     image: fishminer-cloud-web:${FM_WEB_TAG:?missing web image}
     restart: unless-stopped
     mem_limit: 96m
+    ports: !override
+      - "${FM_WEB_BIND:-127.0.0.1}:${FM_WEB_PORT:?missing web port}:80"
