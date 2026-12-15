@@ -86,6 +86,7 @@ class GamePersistenceIntegrationTest {
             var another = create(player(), world);
             assertEquals(first.characterId, repository.find(player, true).characterId);
             assertTrue(engine.advance(second, config.releases().lastKey()));
+            second.slotEnhancements.put("武器", 3);
             second.wolfKills = 20;
             second.power = new Fraction(123, 7);
             second.toxicity = new Fraction(55, 4);
@@ -93,6 +94,7 @@ class GamePersistenceIntegrationTest {
             second.equippedMethod = "赤炎诀";
             second.stateVersion++;
             repository.save(second);
+            assertTrue(repository.find(player, true).slotEnhancements.isEmpty());
             assertEquals(0, repository.find(player, true).wolfKills);
             assertEquals(Fraction.ZERO, repository.find(player, true).power);
             assertEquals(Fraction.ZERO, repository.find(player, true).toxicity);
@@ -128,6 +130,72 @@ class GamePersistenceIntegrationTest {
             assertEquals(5, db.queryForObject("SELECT count(*) FROM inventory_stack WHERE world_id=? AND character_id=?",
                     Integer.class, other, second.characterId));
             assertEquals(0, db.queryForObject("SELECT count(*) FROM settlement_segment WHERE world_id=?", Integer.class, other));
+        });
+    }
+
+    @Test
+    void enhancementRollsBackAndConcurrentRequestsSpendOnce() throws Exception {
+        var sword = new GameState.Stack();
+        sword.itemCode = "铁剑";
+        sword.quantity = 1;
+        sword.quality = "普通";
+        sword.slot = "武器";
+        sword.stat = "attack";
+        sword.value = 5;
+        sword.variantKey = "1:普通:attack:5";
+        UUID owner = transactions.execute(tx -> {
+            var id = player();
+            var s = create(id, world);
+            assertTrue(engine.advance(s, config.releases().lastKey()));
+            var essence = new GameState.Stack();
+            essence.itemCode = "炼器精华";
+            essence.quantity = 20;
+            s.inventory.add(essence);
+            s.inventory.add(sword);
+            s.skills.get("炼器").level = 10;
+            s.stateVersion++;
+            repository.save(s);
+            return id;
+        });
+        var input = json.createObjectNode().put("stackId", sword.stackId.toString())
+                .put("slot","武器").put("quality","普通").put("level",0);
+        transactions.executeWithoutResult(tx -> {
+            var s = repository.find(owner, true);
+            engine.execute(s, "equipment/enhance", input);
+            s.stateVersion++;
+            repository.save(s);
+            assertEquals(1, repository.find(owner,true).slotEnhancements.get("武器"));
+            tx.setRollbackOnly();
+        });
+        var barrier = new CyclicBarrier(2);
+        Callable<Boolean> change = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            return transactions.execute(tx -> {
+                var s = repository.find(owner, true);
+                try {
+                    engine.execute(s, "equipment/enhance", input);
+                } catch (com.rogerproject.fishminer.settlement.domain.GameRejection e) {
+                    assertEquals("REQUIREMENT_NOT_MET", e.code);
+                    return false;
+                }
+                s.stateVersion++;
+                repository.save(s);
+                return true;
+            });
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = pool.invokeAll(List.of(change, change));
+            assertNotEquals(results.getFirst().get(), results.getLast().get());
+        }
+        transactions.executeWithoutResult(tx -> {
+            var s = repository.find(owner,true);
+            assertEquals(1, s.slotEnhancements.get("武器"));
+            assertEquals(15, s.inventory.stream().filter(i -> "炼器精华".equals(i.itemCode)).findFirst().orElseThrow().quantity);
+            engine.execute(s, "equipment/promote", input.deepCopy().put("level",1));
+            gather(s);
+            var loaded = repository.find(owner,true);
+            assertEquals(1, loaded.slotEnhancements.get("武器"));
+            assertTrue(loaded.inventory.stream().anyMatch(i -> "武器".equals(i.slot) && "优良".equals(i.quality)));
         });
     }
 

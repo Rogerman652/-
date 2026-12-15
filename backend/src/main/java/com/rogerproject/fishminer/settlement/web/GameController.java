@@ -92,12 +92,12 @@ public class GameController {
     }
 
     @GetMapping("/equipment/preview")
-    @Operation(summary = "预览穿戴、卸下或分解", description = "传 stackId、action 和可选 quantity。")
+    @Operation(summary = "预览穿戴、卸下、分解、升品或强化", description = "传 stackId、action 和可选 quantity。")
     public ResponseEntity<ApiResponse> equipment(@RequestParam MultiValueMap<String,String> params) {
         var args = queryArgs(params);
         only(args, "stackId", "action", "quantity");
         uuid(args, "stackId");
-        oneOf(args, "action", "EQUIP", "UNEQUIP", "DISMANTLE");
+        oneOf(args, "action", "EQUIP", "UNEQUIP", "DISMANTLE", "PROMOTE", "ENHANCE");
         if (!args.has("quantity")) args.put("quantity", "1");
         numberString(args, "quantity", false);
         return Api.ok(service.query(Api.playerId(), "equipment/preview", args));
@@ -133,6 +133,30 @@ public class GameController {
     public ResponseEntity<ApiResponse> dismantle(@RequestBody JsonNode body,
                                                  @RequestHeader(value=KEY, required=false) String key) {
         return changeStack("equipment/dismantle", body, key);
+    }
+
+    @PostMapping("/equipment/promote")
+    @Operation(summary = "消耗炼器精华提升一件装备的品质")
+    public ResponseEntity<ApiResponse> promote(@RequestBody JsonNode body,
+                                              @RequestHeader(value=KEY, required=false) String key) {
+        return improve("equipment/promote", body, key);
+    }
+
+    @PostMapping("/equipment/enhance")
+    @Operation(summary = "消耗炼器精华强化已穿戴的装备部位")
+    public ResponseEntity<ApiResponse> enhance(@RequestBody JsonNode body,
+                                              @RequestHeader(value=KEY, required=false) String key) {
+        return improve("equipment/enhance", body, key);
+    }
+
+    private ResponseEntity<ApiResponse> improve(String action, JsonNode body, String key) {
+        only(body, "stackId", "slot", "level", "quality");
+        uuid(body, "stackId");
+        string(body, "slot");
+        string(body, "quality");
+        var level = body.path("level");
+        if (!level.isIntegralNumber() || !level.canConvertToInt() || level.asInt() < 0) throw invalid("level");
+        return command(action, body, Api.requestId(key));
     }
 
     @PostMapping("/equipment/equip")

@@ -60,13 +60,15 @@ public final class GameEngine {
                 || ("test-v1".equals(state.configVersion) || "test-v2".equals(state.configVersion))
                 && "test-v3".equals(next)
                 || Set.of("test-v1", "test-v2", "test-v3").contains(state.configVersion)
-                && "test-v4".equals(next);
+                && "test-v4".equals(next)
+                || Set.of("test-v1", "test-v2", "test-v3", "test-v4").contains(state.configVersion)
+                && "test-v5".equals(next);
     }
 
     // 旧档已结算的区间不重放。跨入周期版时丢弃未完成的战场，保留计数和累计收益。
     private Rules upgrade(GameState s) {
         var next = at(s.settledAtMs);
-        if (next.has("growth") && !"test-v4".equals(s.configVersion)) {
+        if (next.has("growth") && !history(s).has("growth")) {
             // 仅换算存量进度，已结算的活动报告和在途狩猎参数保持原值。
             var oldStages = history(s).path("stages");
             var stages = next.path("stages");
@@ -135,6 +137,9 @@ public final class GameEngine {
     /** M1 存档可能缺少成长明细。只补齐缺失的记录，不重置经验或补发工具。 */
     public void initializeProgress(GameState s) {
         JsonNode c = rules(s).c;
+        if (c.has("enhancements")) {
+            for (var slot : List.of("武器", "护甲", "饰品")) s.slotEnhancements.putIfAbsent(slot, 0);
+        }
         c.path("base").path("tools").fieldNames()
                 .forEachRemaining(k -> s.skills.computeIfAbsent(k, key -> new Progress()));
         for (String group : List.of("gathering", "recipes")) {
@@ -212,7 +217,8 @@ public final class GameEngine {
                 new Operations(r).use(args);
                 if (r.roundHunt()) r.checkEnd();
             }
-            case "equipment/equip", "equipment/unequip", "equipment/dismantle" -> {
+            case "equipment/equip", "equipment/unequip", "equipment/dismantle",
+                 "equipment/promote", "equipment/enhance" -> {
                 return new Operations(r).gear(args, action.substring("equipment/".length()).toUpperCase(Locale.ROOT), false);
             }
             case "combat/settings" -> {

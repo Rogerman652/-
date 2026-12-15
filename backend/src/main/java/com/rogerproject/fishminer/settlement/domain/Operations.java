@@ -92,20 +92,38 @@ final class Operations {
         }
     }
 
+    private int qualityIndex(Stack st) {
+        var qualities = r.c.path("qualities");
+        for (int i = 0; i < qualities.size(); i++) {
+            if (qualities.get(i).path("name").asText().equals(st.quality)) return i;
+        }
+        throw new IllegalStateException("未知装备品质");
+    }
+
     Map<String,Object> gear(JsonNode args, String action, boolean preview) {
         Stack st = stack(args);
         JsonNode def = r.item(st.itemCode);
         String slot = def.path("slot").asText(null);
         String category = def.path("category").asText();
         if (slot == null) throw rejected("不是装备或工具");
+        if (action.equals("PROMOTE") || action.equals("ENHANCE")) {
+            if (!"装备".equals(category) || !r.c.has("enhancements")) throw rejected("仅可培养战斗装备");
+            if (args.has("quantity") && quantity(args) != 1) throw invalid();
+            return improve(st, slot, args, action.equals("ENHANCE"), preview);
+        }
         boolean dismantle = action.equals("DISMANTLE");
         boolean equip = action.equals("EQUIP");
         if (!dismantle && !equip && !action.equals("UNEQUIP")) throw invalid();
         if (!preview && !dismantle && !slot.equals(args.path("slot").asText())) throw invalid();
         long n = dismantle ? quantity(args) : 1;
         Stack old = r.equipped(slot);
+        String refund = r.c.has("enhancements") ? "炼器精华" : "铁矿石";
+        long amount = 0;
         if (dismantle) {
             if (st.slot != null || !"装备".equals(category) || st.quantity < n) throw rejected("仅能分解足量的未穿戴战斗装备");
+            long unit = r.c.path("qualities").get(qualityIndex(st)).path("essence").asLong(1);
+            if (n > (Long.MAX_VALUE - r.owned(refund)) / unit) throw rejected("分解返还数量超出上限");
+            amount = unit * n;
         } else if (equip) {
             if (st.slot != null) throw rejected("已穿戴此装备");
             if (category.equals("工具") && s.skills.getOrDefault(slot, new Progress()).level < def.path("level").asInt())
@@ -118,11 +136,11 @@ final class Operations {
         result.put("slot", slot);
         result.put("before", r.attributes());
         result.put("after", dismantle ? r.attributes() : r.attributes(old, equip ? st : null));
-        result.put("returns", dismantle ? Map.of("铁矿石", Long.toString(n)) : Map.of());
+        result.put("returns", dismantle ? Map.of(refund, Long.toString(amount)) : Map.of());
         if (preview) return result;
         if (dismantle) {
             r.remove(st, n);
-            r.give("铁矿石", n, 0, false);
+            r.give(refund, amount, 0, false);
         } else if (equip) {
             Stack wear = new Stack();
             wear.itemCode = st.itemCode;
@@ -136,6 +154,64 @@ final class Operations {
             if (old != null) release(old);
             s.inventory.add(wear);
         } else release(old);
+        r.clamp();
+        r.checkEnd();
+        return result;
+    }
+
+    private Map<String,Object> improve(Stack st, String slot, JsonNode args, boolean enhance, boolean preview) {
+        int level = r.enhancement(st);
+        if (!preview && (!slot.equals(args.path("slot").asText()) || level != args.path("level").asInt(-1)
+                || !st.quality.equals(args.path("quality").asText()))) throw rejected("装备已变化，请重新预览");
+        if (enhance && r.equipped(slot) != st) throw rejected("请先穿戴该部位的装备");
+
+        int index = qualityIndex(st);
+        var qualities = r.c.path("qualities");
+        var steps = r.c.path("enhancements");
+        boolean full = enhance ? level >= steps.size() : index == qualities.size() - 1;
+        var step = enhance ? steps.path(level) : qualities.get(index);
+        int required = step.path("forgeLevel").asInt();
+        long cost = step.path(enhance ? "cost" : "promoteCost").asLong();
+        int nextLevel = enhance && !full ? level + 1 : level;
+        Stack next = enhance || full ? st : r.createStack(st.itemCode, index + 1);
+        String reason = full ? (enhance ? "该部位已强化满级" : "已达传说品质")
+                : s.skills.get("炼器").level < required ? "需要炼器 Lv." + required
+                : r.owned("炼器精华") < cost ? "炼器精华不足" : "";
+        if (!preview && !reason.isEmpty()) throw rejected(reason);
+
+        var result = new LinkedHashMap<String,Object>();
+        result.put("stackId", st.stackId);
+        result.put("slot", slot);
+        result.put("quality", st.quality);
+        result.put("nextQuality", next.quality);
+        result.put("level", level);
+        result.put("nextLevel", nextLevel);
+        result.put("requiredLevel", required);
+        result.put("material", r.material("炼器精华", cost));
+        result.put("available", reason.isEmpty());
+        result.put("reason", reason);
+        result.put("value", r.contribution(st, level));
+        result.put("nextValue", r.contribution(next, nextLevel));
+        result.put("before", r.attributes());
+        result.put("after", st.slot == null ? result.get("before") : r.attributes(st, next, nextLevel));
+        result.put("returns", Map.of());
+        if (preview) return result;
+
+        // 穿戴件以新快照原位替换，背包件只拆出一件，原堆中其他装备保持不变。
+        if (!enhance && st.slot == null) {
+            var target = r.stack(st.itemCode, next.variantKey);
+            if (target != null && target.quantity == Long.MAX_VALUE) throw rejected("目标装备数量超出上限");
+        }
+        r.remove(r.stack("炼器精华", ""), cost);
+        if (enhance) s.slotEnhancements.put(slot, nextLevel);
+        else if (st.slot == null) {
+            r.remove(st, 1);
+            r.give(st.itemCode, 1, index + 1, false);
+        } else {
+            next.slot = slot;
+            next.quantity = 1;
+            s.inventory.set(s.inventory.indexOf(st), next);
+        }
         r.clamp();
         r.checkEnd();
         return result;

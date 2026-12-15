@@ -27,9 +27,13 @@ const purposes = computed(() => s.value.availableActivities.filter((t) => t.inpu
 <template>
   <p class="item-detail">
     <InkIcon :code="item.itemCode" />
-    {{ item.category }} · {{ item.quality || '第 ' + item.tier + ' 阶' }} · 持有 {{ item.quantity }} 件
+    {{ item.category }} · <template v-if="item.quality || item.tier">{{ item.quality || '第 ' + item.tier + ' 阶' }} · </template>持有 {{ item.quantity }} 件
   </p>
-  <p v-if="item.stat">{{ stats[item.stat] ?? item.stat }} +{{ item.value }} · {{ item.equipSlot }}</p>
+  <p v-if="item.stat">
+    基础{{ stats[item.stat] ?? item.stat }} +{{ item.value }} · {{ item.equipSlot }}
+    <template v-if="s.slotEnhancements && item.equipSlot">+{{ s.slotEnhancements[item.equipSlot] }}</template>
+  </p>
+  <p v-if="item.itemCode === '炼器精华'">分解未穿戴的战斗装备获得，用于装备升品和部位强化。</p>
   <p v-if="item.category === '工具'">
     {{ item.equipSlot }} · 速度 +{{ percent(item.speedPpm) }}，成功率 +{{ percent(item.successPpm) }}
   </p>

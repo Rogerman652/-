@@ -108,6 +108,43 @@ class GameFlowTest {
         assertEquals(before - 20, herbs());
     }
 
+    @Test void equipmentPreviewAndReplayUseTheSettledSlot() throws Exception {
+        now = CONFIG.releases().lastKey();
+        sync();
+        var sword = new GameState.Stack();
+        sword.itemCode = "铁剑";
+        sword.quantity = 1;
+        sword.quality = "普通";
+        sword.slot = "武器";
+        sword.stat = "attack";
+        sword.value = 5;
+        sword.variantKey = "1:普通:attack:5";
+        state.inventory.add(sword);
+        var essence = new GameState.Stack();
+        essence.itemCode = "炼器精华";
+        essence.quantity = 9;
+        state.inventory.add(essence);
+        var read = mvc.perform(get("/api/equipment/preview").param("stackId", sword.stackId.toString())
+                .param("action", "ENHANCE")).andExpect(status().isOk()).andReturn().getResponse();
+        var p = JSON.readTree(read.getContentAsByteArray()).path("data");
+        assertEquals("5", p.at("/material/required").asText());
+        assertEquals(9, essence.quantity);
+        var args = Map.of("stackId", sword.stackId, "quality", "普通", "slot", "武器", "level", 0);
+        UUID key = UUID.randomUUID();
+        var first = call("equipment/enhance", args, key, 200);
+        assertEquals(1, first.at("/data/snapshot/slotEnhancements/武器").asInt());
+        assertEquals(first.path("data"), call("equipment/enhance", args, key, 200).path("data"));
+        call("equipment/enhance", args, UUID.randomUUID(), 422);
+        call("equipment/promote", args, key, 409);
+        assertEquals(4, essence.quantity);
+        var next = Map.of("stackId", sword.stackId, "quality", "普通", "slot", "武器", "level", 1);
+        var upgraded = action("equipment/promote", next);
+        assertEquals("优良", upgraded.path("nextQuality").asText());
+        assertEquals(0, essence.quantity);
+        call("equipment/promote", next, UUID.randomUUID(), 404);
+        call("equipment/promote", Map.of("stackId", sword.stackId), UUID.randomUUID(), 400);
+    }
+
     @Test void methodApiUsesSettledMaterialsAndReplaysOnce() throws Exception {
         now = CONFIG.releases().lastKey();
         var initial = sync().path("snapshot");

@@ -86,7 +86,7 @@ const effects: Record<string, string> = {
       {{
         s.inventory
           .filter((i) => i.category === '装备' && i.slot)
-          .map((i) => i.name)
+          .map((i) => i.slot && s.slotEnhancements ? i.name + ' +' + s.slotEnhancements[i.slot] : i.name)
           .join('、') || '未穿戴'
       }}
     </p>

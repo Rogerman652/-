@@ -24,7 +24,7 @@ final class GameView {
         var end = config.path("stages").get(state.stageIndex / 3 * 3 + 2);
         var monster = config.path("monsters").path("灰狼").deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) monster).put("name", "灰狼");
-        return fields(
+        var result = fields(
             "characterId", state.characterId, "worldCode", "default", "name", state.name,
             "stateVersion", Long.toString(state.stateVersion), "settledAtMs", state.settledAtMs,
             "realm", stage.path("realm").asText(), "stage", stage.path("stage").asText(),
@@ -44,6 +44,8 @@ final class GameView {
             "combatSettings", fields("hpThresholdPct", state.hpThresholdPct, "qiThresholdPct", state.qiThresholdPct,
                 "stopOnMissing", state.stopOnMissing, "skillReadyAtMs", deadline(state.skillReadyAtMs),
                 "medicineReadyAtMs", deadline(state.potionReadyAtMs)));
+        if (config.has("enhancements")) result.put("slotEnhancements", Map.copyOf(state.slotEnhancements));
+        return result;
     }
 
     private Long deadline(long ms) {

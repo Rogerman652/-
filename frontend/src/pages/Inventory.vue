@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useGame } from '../store'
-import type { Inventory, EquipmentPreview, Item, Attributes } from '../types'
+import { owned } from '../format'
+import type { Inventory, EquipmentPreview, ImprovementPreview, Item, Attributes } from '../types'
+import ProgressBar from '../components/ProgressBar.vue'
 import Modal from '../components/Modal.vue'
 import GainList from '../components/GainList.vue'
 import ItemSlot from '../components/ItemSlot.vue'
@@ -18,10 +20,19 @@ const result = ref<Inventory>(),
   pick = ref<string>(),
   quantity = ref('1')
 const item = computed(() => game.saved?.inventory.find((i) => i.stackId === pick.value))
-type Action = 'EQUIP' | 'UNEQUIP' | 'DISMANTLE'
-const verbs = { EQUIP: '穿戴', UNEQUIP: '卸下', DISMANTLE: '分解' }
-const preview = ref<EquipmentPreview>(),
+const verbs = { EQUIP: '穿戴', UNEQUIP: '卸下', DISMANTLE: '分解', PROMOTE: '升品', ENHANCE: '强化' }
+type Action = keyof typeof verbs
+const slots = computed(() => game.saved?.slotEnhancements)
+const essence = computed(() => owned(game.saved?.inventory ?? [], '炼器精华'))
+const equipment = computed(() =>
+  ['武器', '护甲', '饰品'].map((slot) => ({
+    slot, level: slots.value?.[slot] ?? 0,
+    worn: game.saved?.inventory.find((i) => i.slot === slot),
+  })),
+)
+const preview = ref<EquipmentPreview | ImprovementPreview>(),
   action = ref<Action>('EQUIP')
+const improvement = computed(() => preview.value && 'material' in preview.value ? preview.value : undefined)
 const changes = computed(() => {
   const p = preview.value
   if (!p) return []
@@ -64,7 +75,8 @@ async function inspect(kind: Action) {
   preview.value = undefined
   action.value = kind
   const id = ++check
-  const data = await game.query<EquipmentPreview>('/equipment/preview', {
+  game.error = ''
+  const data = await game.query<EquipmentPreview | ImprovementPreview>('/equipment/preview', {
     stackId: item.value.stackId,
     action: kind,
     quantity: kind === 'DISMANTLE' ? quantity.value : '1',
@@ -75,8 +87,10 @@ async function commit(use = false) {
   if (!item.value) return
   const stackId = item.value.stackId
   const url = use ? '/inventory/use' : '/equipment/' + action.value.toLowerCase()
-  const body =
-    use || action.value === 'DISMANTLE'
+  const p = improvement.value
+  const body = p
+    ? { stackId, slot: p.slot, quality: p.quality, level: p.level }
+    : use || action.value === 'DISMANTLE'
       ? { stackId, quantity: quantity.value }
       : { stackId, slot: preview.value!.slot }
   if (await game.act(url, body)) {
@@ -96,6 +110,22 @@ function filterItems(value: string) {
 </script>
 <template>
   <GamePanel title="背包与装备">
+    <section v-if="slots" class="training">
+      <div class="split">
+        <h3>装备培养</h3>
+        <span>炼器 Lv.{{ game.saved?.skills['炼器']?.level }} · 炼器精华 <b>{{ essence }}</b></span>
+      </div>
+      <div class="gear-row">
+        <template v-for="{ slot, level, worn } in equipment" :key="slot">
+          <button v-if="worn" @click="open(worn)">
+            {{ slot }} +{{ level }}
+            <small>{{ worn.name }} · 培养</small>
+          </button>
+          <span v-else>{{ slot }} +{{ level }}<small>未穿戴</small></span>
+        </template>
+      </div>
+      <small>分解多余装备获得精华。升品提升单件品质，强化等级随部位保留。</small>
+    </section>
     <form
       class="search"
       @submit.prevent="search"
@@ -129,7 +159,7 @@ function filterItems(value: string) {
   <Modal v-if="item" :title="item.name" @close="open()">
     <ItemTooltip :item="item" />
     <label v-if="!item.slot && (item.category === '装备' || ['聚灵丹', '凝神丹'].includes(item.itemCode))"
-      >数量<input inputmode="numeric" pattern="[1-9][0-9]*" v-model="quantity"
+      >{{ item.category === '装备' ? '分解数量' : '数量' }}<input inputmode="numeric" pattern="[1-9][0-9]*" v-model="quantity"
     /></label>
     <p v-if="game.error" role="alert">{{ game.error }}</p>
     <GameButton
@@ -140,6 +170,10 @@ function filterItems(value: string) {
     >
     <template v-if="item.equipSlot">
       <div class="chips">
+        <template v-if="slots && item.category === '装备'">
+          <GameButton :disabled="game.locked" @click="inspect('PROMOTE')">预览升品</GameButton>
+          <GameButton v-if="item.slot" :disabled="game.locked" @click="inspect('ENHANCE')">预览强化</GameButton>
+        </template>
         <GameButton v-if="!item.slot" :disabled="game.locked" @click="inspect('EQUIP')">预览穿戴</GameButton>
         <GameButton v-else-if="item.category === '装备'" :disabled="game.locked" @click="inspect('UNEQUIP')"
           >预览卸下</GameButton
@@ -158,12 +192,44 @@ function filterItems(value: string) {
           <p>分解 {{ item.quality }}{{ item.name }} × {{ quantity }} 将返还以下物品，操作不可撤销。</p>
           <GainList :gains="preview.returns" />
         </template>
+        <div v-else-if="improvement" aria-live="polite">
+          <template v-if="improvement.material.required !== '0'">
+            <p v-if="action === 'PROMOTE'">
+              {{ improvement.quality }} → {{ improvement.nextQuality }} · 仅升品 1 件
+            </p>
+            <p v-else>
+              +{{ improvement.level }} → +{{ improvement.nextLevel }} · 需要炼器 Lv.{{ improvement.requiredLevel }}
+            </p>
+            <p>计入部位强化后，单件加成 +{{ improvement.value }} → +{{ improvement.nextValue }}</p>
+            <p v-if="item.slot">{{ changes.join('，') || '取整后角色属性不变' }}</p>
+            <ProgressBar title="炼器精华" :value="improvement.material.owned" :max="improvement.material.required" />
+            <p v-if="improvement.material.shortage !== '0'">还需 {{ improvement.material.shortage }} 点炼器精华</p>
+          </template>
+          <p v-if="improvement.reason" class="reason">{{ improvement.reason }}</p>
+        </div>
         <p v-else>{{ changes.join('，') || '战斗属性不变' }}</p>
-        <GameButton :danger="action === 'DISMANTLE'" :disabled="game.locked" @click="commit()"
+        <GameButton :danger="action === 'DISMANTLE'" :disabled="game.locked || improvement?.available === false" @click="commit()"
           >确认{{ verbs[action] }}</GameButton
         >
       </template>
     </template>
   </Modal>
 </template>
+<style scoped>
+.training {
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.training b, .reason { color: var(--cinnabar); }
+.gear-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .5rem;
+  margin: .6rem 0;
+}
+.gear-row > * { padding: .55rem .2rem; text-align: center; }
+.gear-row > span { border: 1px dashed var(--border); color: var(--muted); }
+.gear-row small { display: block; }
+</style>
 

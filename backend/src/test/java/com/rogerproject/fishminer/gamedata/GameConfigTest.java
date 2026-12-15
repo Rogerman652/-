@@ -159,6 +159,20 @@ class GameConfigTest {
         invalid("extraHidePpm");
     }
 
+    @Test void forgeRejectsProfitablePromotionAndInvalidLevel() throws IOException {
+        var target = Files.createDirectory(directory.resolve("test-v5"));
+        try (var files = Files.list(ROOT.resolve("test-v5"))) {
+            for (var f : files.toList()) Files.copy(f, target.resolve(f.getFileName()));
+        }
+        modify("test-v5", "equipment.json", root -> object(root, "/qualities/3").put("promoteCost", 70));
+        invalid("升品与分解差额");
+        modify("test-v5", "equipment.json", root -> {
+            object(root, "/qualities/3").put("promoteCost", 108);
+            object(root, "/enhancements/2").put("forgeLevel", 3);
+        });
+        invalid("forgeLevel");
+    }
+
     private void invalid(String message) {
         var exception = assertThrows(IllegalStateException.class, () -> GameConfig.forTests(directory));
         assertTrue(exception.getMessage().contains(message), exception::getMessage);

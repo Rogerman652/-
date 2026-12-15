@@ -60,7 +60,7 @@ final class Rules {
         if (st.quantity == 0) s.inventory.remove(st);
     }
 
-    void give(String itemCode, long n, int quality, boolean report) {
+    Stack createStack(String itemCode, int quality) {
         var def = item(itemCode);
         var newStack = new Stack();
         newStack.itemCode = itemCode;
@@ -71,6 +71,11 @@ final class Rules {
             newStack.value = def.path("value").asLong() * q.path("multiplierPpm").asLong() / PPM;
             newStack.variantKey = def.path("tier").asInt() + ":" + newStack.quality + ":" + newStack.stat + ":" + newStack.value;
         }
+        return newStack;
+    }
+
+    void give(String itemCode, long n, int quality, boolean report) {
+        Stack newStack = createStack(itemCode, quality);
         Stack st = stack(itemCode, newStack.variantKey);
         if (st == null) {
             st = newStack;
@@ -110,14 +115,24 @@ final class Rules {
                 "cooldownMs", skill.path("cooldownMs").asLong() - passive("cooldownReductionMs"));
     }
 
-    long stat(String key) { return stat(key, null, null); }
+    int enhancement(Stack st) {
+        if (st == null || st.stat == null) return 0;
+        return s.slotEnhancements.getOrDefault(item(st.itemCode).path("slot").asText(), 0);
+    }
 
-    long stat(String key, Stack omit, Stack wear) {
+    // 装备快照只保存品质属性。部位加成在穿戴、预览和实际结算时各按同一公式计算。
+    long contribution(Stack st, int level) {
+        return st.value * (PPM + level * c.path("enhancePerLevelPpm").asLong()) / PPM;
+    }
+
+    long stat(String key) { return stat(key, null, null, 0); }
+
+    private long stat(String key, Stack omit, Stack wear, int wearLevel) {
         long n = stage().path(key).asLong();
         for (Stack st : s.inventory) {
-            if (st.slot != null && st != omit && key.equals(st.stat)) n += st.value;
+            if (st.slot != null && st != omit && key.equals(st.stat)) n += contribution(st, enhancement(st));
         }
-        if (wear != null && key.equals(wear.stat)) n += wear.value;
+        if (wear != null && key.equals(wear.stat)) n += contribution(wear, wearLevel);
         long ratio = PPM + bonus(key, methodLevel());
         if (key.equals("maxHp") || key.equals("defense")) ratio += talent("根骨") * 10_000L;
         return n * ratio / PPM;
@@ -137,8 +152,12 @@ final class Rules {
     Map<String,Object> attributes() { return attributes(null, null); }
 
     Map<String,Object> attributes(Stack omit, Stack wear) {
+        return attributes(omit, wear, enhancement(wear));
+    }
+
+    Map<String,Object> attributes(Stack omit, Stack wear, int wearLevel) {
         Map<String,Object> m = new LinkedHashMap<>();
-        for (var key : List.of("maxHp", "maxQi", "attack", "defense")) m.put(key, stat(key, omit, wear));
+        for (var key : List.of("maxHp", "maxQi", "attack", "defense")) m.put(key, stat(key, omit, wear, wearLevel));
         m.put("hp", Math.min(s.hp, (Long) m.get("maxHp")));
         m.put("qi", Math.min(s.qi, (Long) m.get("maxQi")));
         m.put("attackIntervalMs", c.path("base").path("attackIntervalMs").asInt());

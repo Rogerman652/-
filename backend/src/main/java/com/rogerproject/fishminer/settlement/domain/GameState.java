@@ -16,6 +16,7 @@ public final class GameState {
     public Fraction cultivation = Fraction.ZERO, reserve = Fraction.ZERO;
     public Fraction power = Fraction.ZERO, toxicity = Fraction.ZERO;
     public Map<String,Integer> talents = new LinkedHashMap<>();
+    public Map<String,Integer> slotEnhancements = new TreeMap<>();
     public List<Stack> inventory = new ArrayList<>();
     public Map<String,Progress> skills = new TreeMap<>(), mastery = new TreeMap<>(), arts = new TreeMap<>();
     public Set<String> learnedRecipes = new TreeSet<>();

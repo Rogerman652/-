@@ -49,6 +49,7 @@ final class GameConfigValidator {
         var breakthrough = object(root, "breakthrough");
         require(reachable.contains(breakthrough.path("item").asText()), "首破材料不可达");
         require(reachable.containsAll(Set.of("铁剑", "回血丹", "聚灵丹")), "基础生产路线不可达");
+        if ("test-v5".equals(root.path("version").asText())) checkForge(root, reachable);
         checkCombat(root, items, reachable);
         var trainable = new HashSet<String>();
         for (var recipe : recipes) {
@@ -78,7 +79,7 @@ final class GameConfigValidator {
     }
 
     private static void checkCharacter(JsonNode root) {
-        if ("test-v4".equals(root.path("version").asText())) checkGrowth(root);
+        if (Set.of("test-v4", "test-v5").contains(root.path("version").asText())) checkGrowth(root);
         var stages = root.path("stages");
         require(stages.isArray() && stages.size() == 6, "阶段数量");
         for (int i = 0; i < stages.size(); i++) {
@@ -111,7 +112,7 @@ final class GameConfigValidator {
     }
 
     private static boolean roundHunt(JsonNode root) {
-        return Set.of("test-v3", "test-v4").contains(root.path("version").asText());
+        return Set.of("test-v3", "test-v4", "test-v5").contains(root.path("version").asText());
     }
 
     private static void checkGrowth(JsonNode root) {
@@ -195,6 +196,36 @@ final class GameConfigValidator {
                 }
             }
             require(passive.has("followChancePpm") == passive.has("followMultiplierPpm"), name + "追击");
+        }
+    }
+
+    private static void checkForge(JsonNode root, Set<String> reachable) {
+        require("材料".equals(root.at("/items/炼器精华/category").asText()), "炼器精华");
+        for (String code : List.of("铁剑", "铁甲", "狼牙坠")) {
+            var recipe = root.path("recipes").path(code);
+            require(reachable.contains(code) && "炼器".equals(recipe.path("skill").asText())
+                    && code.equals(recipe.path("item").asText()) && recipe.path("quantity").asInt() == 1
+                    && recipe.path("successPpm").asInt() == ONE, "基础炼器 " + code);
+        }
+        var qualities = root.path("qualities");
+        for (int i = 0; i < qualities.size(); i++) {
+            var q = qualities.get(i);
+            positive(q, "essence");
+            if (i == qualities.size() - 1) {
+                require(!q.has("promoteCost"), "传说不能继续升品");
+                break;
+            }
+            positive(q, "promoteCost");
+            long increase = qualities.get(i + 1).path("essence").asLong() - q.path("essence").asLong();
+            require(increase > 0 && q.path("promoteCost").asLong() > increase, "升品与分解差额");
+        }
+        range(root, "enhancePerLevelPpm", 1, ONE);
+        var steps = root.path("enhancements");
+        require(steps.isArray() && steps.size() == 5, "强化上限");
+        int level = 0;
+        for (var step : steps) {
+            positive(step, "cost");
+            level = range(step, "forgeLevel", level + 1, 100);
         }
     }
 

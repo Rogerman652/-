@@ -83,6 +83,7 @@ public class GameRepository {
         ObjectNode payload = json.createObjectNode().put("format", 1).put("supplyCenti", state.supplyCenti);
         payload.set("power", json.valueToTree(state.power));
         payload.set("toxicity", json.valueToTree(state.toxicity));
+        payload.set("slotEnhancements", json.valueToTree(state.slotEnhancements));
         var a = state.activity;
         if (a == null) return payload;
         payload.set("gains", json.valueToTree(a.gains));

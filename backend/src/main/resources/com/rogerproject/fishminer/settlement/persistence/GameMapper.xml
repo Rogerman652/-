@@ -37,10 +37,11 @@
             'defaultActivity',CASE WHEN a.default_kind IS NOT NULL THEN
                 jsonb_build_object('type',a.default_kind,'targetCode',a.default_target_id) END,
             'supplyCenti',COALESCE((a.payload->>'supplyCenti')::bigint,0),
+            'slotEnhancements',COALESCE(a.payload->'slotEnhancements','{}'::jsonb),
             'power',COALESCE(a.payload->'power','{"num":0,"den":1}'::jsonb),
             'toxicity',COALESCE(a.payload->'toxicity','{"num":0,"den":1}'::jsonb),
             'activity',CASE WHEN a.activity_id IS NOT NULL THEN
-                (a.payload - 'format' - 'supplyCenti' - 'power' - 'toxicity') || jsonb_build_object(
+                (a.payload - 'format' - 'supplyCenti' - 'power' - 'toxicity' - 'slotEnhancements') || jsonb_build_object(
                     'seed',a.rng_state->'seed','algorithmVersion',a.rng_state->'algorithmVersion',
                     'type',a.kind, 'targetCode',a.target_id, 'activityId',a.activity_id,
                     'startedAtMs',(extract(epoch FROM a.started_at)*1000)::bigint,

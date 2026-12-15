@@ -11,7 +11,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class GrowthTest {
     static final ObjectMapper JSON = new ObjectMapper();
     static final GameConfig CONFIG = GameConfig.forTests(Path.of("../game-config"));
-    static final long CUT = CONFIG.releases().lastKey();
+    static final long CUT = CONFIG.releases().entrySet().stream()
+            .filter(e -> "test-v4".equals(e.getValue().path("version").asText())).findFirst().orElseThrow().getKey();
     static final Draw LOW = (seed, number, key) -> 0;
     final GameEngine engine = new GameEngine(CONFIG.releases(), () -> 0L, 10000, LOW);
     final GameState s = engine.newGame(CUT);

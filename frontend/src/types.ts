@@ -141,6 +141,7 @@ export interface Method {
   skill: Pick<Art, 'effectPpm' | 'cost' | 'cooldownMs'>
 }
 export interface Snapshot {
+  slotEnhancements?: Record<string, number>
   hunt?: HuntRound | null
   supplyCenti?: number
   pillCenti?: number
@@ -209,6 +210,18 @@ export interface EquipmentPreview {
   before: Attributes
   after: Attributes
   returns: Gains
+}
+export interface ImprovementPreview extends EquipmentPreview {
+  quality: string
+  nextQuality: string
+  level: number
+  nextLevel: number
+  requiredLevel: number
+  value: number
+  nextValue: number
+  available: boolean
+  reason: string
+  material: Material
 }
 export interface Preview extends Target {
   available: boolean
