@@ -13,7 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class ForgeTest {
     static final ObjectMapper JSON = new ObjectMapper();
     static final GameConfig CONFIG = GameConfig.forTests(Path.of("../game-config"));
-    static final long CUT = CONFIG.releases().lastKey();
+    static final long CUT = CONFIG.releases().entrySet().stream()
+            .filter(e -> "test-v5".equals(e.getValue().path("version").asText())).findFirst().orElseThrow().getKey();
     final GameEngine engine = new GameEngine(CONFIG.releases(), () -> 0L, 10000, Draw::sample);
     final GameState state = engine.newGame(CUT);
     final Rules r = new Rules(state, CONFIG.version("test-v5"), Draw::sample);

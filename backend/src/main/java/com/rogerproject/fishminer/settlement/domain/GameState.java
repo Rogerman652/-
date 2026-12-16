@@ -75,7 +75,7 @@ public final class GameState {
 
     public static final class Attempt {
         public UUID attemptId = UUID.randomUUID();
-        public String fingerprint, pillCode, seed, status = "PENDING";
+        public String targetRealm, fingerprint, pillCode, seed, status = "PENDING";
         public Map<String,Object> result;
     }
 }

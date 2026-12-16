@@ -96,6 +96,7 @@ final class Production {
                         + "，挂机修炼时炼化"
                     : "获得 " + value + " 点基础修为，境界提高后收益衰减";
             case "凝神丹" -> "修炼效率 +" + bonus + "%，持续 " + item.path("durationMs").asLong() / 60_000 + " 分钟";
+            case "筑基丹" -> "突破斗师成功率增加 " + bonus + " 个百分点";
             case "聚气散" -> "突破斗者成功率增加 " + bonus + " 个百分点";
             case "铁甲" -> "基础防御 +" + value + "，按品质提高";
             case "狼牙坠" -> "基础生命上限 +" + value + "，按品质提高";

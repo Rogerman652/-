@@ -163,7 +163,7 @@ function filterItems(value: string) {
     /></label>
     <p v-if="game.error" role="alert">{{ game.error }}</p>
     <GameButton
-      v-if="item.category === '消耗品' && item.itemCode !== '聚气散'"
+      v-if="item.category === '消耗品' && !['聚气散', '筑基丹'].includes(item.itemCode)"
       :disabled="game.locked || !/^[1-9][0-9]*$/.test(quantity)"
       @click="commit(true)"
       >使用</GameButton

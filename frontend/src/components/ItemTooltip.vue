@@ -46,6 +46,9 @@ const purposes = computed(() => s.value.availableActivities.filter((t) => t.inpu
   <p v-if="item.itemCode === '聚气散' || item.itemCode === '凝血草'">
     <RouterLink to="/cultivation">突破斗者 →</RouterLink>
   </p>
+  <p v-if="['聚灵草', '铁锭', '筑基丹'].includes(item.itemCode) && s.availableActivities.some((t) => t.targetCode === '筑基丹')">
+    <RouterLink to="/cultivation">突破斗师 →</RouterLink>
+  </p>
   <p v-if="['回血丹', '回气丹'].includes(item.itemCode)">
     每次可手动使用 1 颗。
     <RouterLink v-if="!s.hunt" to="/hunting">设置自动用药 →</RouterLink>
@@ -60,7 +63,7 @@ const purposes = computed(() => s.value.availableActivities.filter((t) => t.inpu
     <template v-else>获得 {{ item.value }} 点基础修为，境界提高后收益衰减。若会溢出，整批不会使用。</template>
   </p>
   <p v-if="item.itemCode === '凝神丹'">修炼效率提高 {{ percent(item.value) }}，重复使用延长持续时间。</p>
-  <p v-if="item.itemCode === '聚气散'">突破成功率增加 {{ item.value / 10000 }} 个百分点，突破时选用。</p>
+  <p v-if="['聚气散', '筑基丹'].includes(item.itemCode)">突破成功率增加 {{ item.value / 10000 }} 个百分点，突破时选用。</p>
   <p v-if="item.itemCode === '回血丹' || item.itemCode === '回气丹'">
     恢复 {{ item.value }} 点{{ item.itemCode === '回血丹' ? '生命' : '斗气' }}。
   </p>

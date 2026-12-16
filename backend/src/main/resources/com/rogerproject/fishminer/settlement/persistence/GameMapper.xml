@@ -7,8 +7,12 @@
     <sql id="progress">
         jsonb_build_object('level',level, 'xp',jsonb_build_object('num',xp_num,'den',xp_den))
     </sql>
+    <sql id="breakthroughTarget">
+        CASE WHEN c.stage_id::int BETWEEN 0 AND 2 THEN '斗者'
+             WHEN c.stage_id::int BETWEEN 3 AND 5 AND c.config_version='test-v6' THEN '斗师' END
+    </sql>
     <sql id="attempt">
-        jsonb_build_object('attemptId',attempt_id,'fingerprint',fingerprint,'pillCode',pill_id,
+        jsonb_build_object('attemptId',attempt_id,'targetRealm',target_id,'fingerprint',fingerprint,'pillCode',pill_id,
                            'seed',seed,'status',status,'result',result)
     </sql>
 
@@ -65,9 +69,9 @@
             'skillReadyAtMs',(extract(epoch FROM p.skill_ready_at)*1000)::bigint,
             'potionReadyAtMs',(extract(epoch FROM p.potion_ready_at)*1000)::bigint,
             'failures',COALESCE((SELECT failures FROM breakthrough_progress
-                WHERE <include refid="sameCharacter"/> AND target_id='斗者'),0),
+                WHERE <include refid="sameCharacter"/> AND target_id=<include refid="breakthroughTarget"/>),0),
             'attempt',(SELECT <include refid="attempt"/> FROM breakthrough_attempt
-                WHERE <include refid="sameCharacter"/> AND target_id='斗者' AND status='PENDING'),
+                WHERE <include refid="sameCharacter"/> AND target_id=<include refid="breakthroughTarget"/> AND status='PENDING'),
             'attempts',COALESCE((SELECT jsonb_object_agg(attempt_id,<include refid="attempt"/>)
                 FROM breakthrough_attempt WHERE <include refid="sameCharacter"/> AND status='DONE'),'{}')
         )::text
@@ -192,9 +196,16 @@
                     DELETE FROM active_effect WHERE <include refid="owned"/> AND effect_id='凝神丹'
                 </otherwise>
             </choose>
+        ), cleared AS (
+            UPDATE breakthrough_progress SET failures=0
+            WHERE <include refid="owned"/> AND failures != 0
+              AND ((target_id='斗者' AND #{s.stageIndex} >= 3)
+                OR (target_id='斗师' AND #{s.stageIndex} >= 6))
         ), pity AS (
             INSERT INTO breakthrough_progress (world_id,character_id,target_id,failures)
-            VALUES (<include refid="owner"/>,'斗者',#{s.failures})
+            SELECT c.world_id,c.character_id,<include refid="breakthroughTarget"/>,#{s.failures}
+            FROM game_character c WHERE (c.world_id,c.character_id)=(<include refid="owner"/>)
+              AND <include refid="breakthroughTarget"/> IS NOT NULL
             ON CONFLICT (world_id,character_id,target_id) DO UPDATE SET failures=excluded.failures
             WHERE breakthrough_progress.failures != excluded.failures
         )
@@ -210,7 +221,7 @@
     </insert>
     <insert id="saveAttempt">
         INSERT INTO breakthrough_attempt (world_id,character_id,attempt_id,target_id,fingerprint,pill_id,seed,status,result)
-        VALUES (<include refid="owner"/>,#{a.attemptId}::uuid,'斗者',#{a.fingerprint},#{a.pillCode},#{a.seed},#{a.status},#{result}::jsonb)
+        VALUES (<include refid="owner"/>,#{a.attemptId}::uuid,#{a.targetRealm},#{a.fingerprint},#{a.pillCode},#{a.seed},#{a.status},#{result}::jsonb)
         ON CONFLICT (world_id,character_id,attempt_id) DO UPDATE SET status=excluded.status,result=excluded.result
         WHERE breakthrough_attempt.status='PENDING'
     </insert>

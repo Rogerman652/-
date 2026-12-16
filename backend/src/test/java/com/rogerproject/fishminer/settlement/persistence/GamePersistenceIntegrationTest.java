@@ -200,6 +200,77 @@ class GamePersistenceIntegrationTest {
     }
 
     @Test
+    void masterBreakthroughLocksOneAttemptAndKeepsFirstRealmHistory() throws Exception {
+        UUID owner = player();
+        var attempt = transactions.execute(tx -> {
+            var s = create(owner, world);
+            assertTrue(engine.advance(s, config.releases().lastKey()));
+            var other = UUID.randomUUID();
+            db.update("INSERT INTO game_world(world_id,code,created_at) VALUES(?,?,now())", other, "test-" + other);
+            create(owner, other);
+            Map.of("凝血草", 20, "聚灵草", 80, "铁锭", 20, "筑基丹", 2).forEach((name, count) -> {
+                var stack = new GameState.Stack();
+                stack.itemCode = name;
+                stack.quantity = count;
+                s.inventory.add(stack);
+            });
+            s.stageIndex = 2;
+            s.cultivation = new Fraction(8470);
+            s.failures = 2;
+            var first = engine.execute(s, "breakthrough/preview", json.createObjectNode());
+            var confirm = json.createObjectNode().put("attemptId", first.get("attemptId").toString());
+            assertEquals(true, engine.execute(s, "breakthrough/confirm", confirm).get("success"));
+            s.stageIndex = 5;
+            s.cultivation = new Fraction(197510);
+            s.reserve = new Fraction(39502);
+            s.failures = 1;
+            var plan = engine.execute(s, "breakthrough/preview", json.createObjectNode().put("pillCode", "筑基丹"));
+            assertEquals(1000000, plan.get("successPpm"));
+            s.stateVersion++;
+            repository.save(s);
+            return json.createObjectNode().put("attemptId", plan.get("attemptId").toString());
+        });
+        transactions.executeWithoutResult(tx -> {
+            var s = repository.find(owner, true);
+            assertEquals(1, s.failures);
+            assertEquals("斗师", s.attempt.targetRealm);
+            assertEquals("斗者", s.attempts.values().iterator().next().targetRealm);
+            engine.execute(s, "breakthrough/confirm", attempt);
+            s.stateVersion++;
+            repository.save(s);
+            tx.setRollbackOnly();
+        });
+        var barrier = new CyclicBarrier(2);
+        Callable<Boolean> confirm = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            return transactions.execute(tx -> {
+                var s = repository.find(owner, true);
+                var result = engine.execute(s, "breakthrough/confirm", attempt);
+                s.stateVersion++;
+                repository.save(s);
+                return (Boolean) result.get("success");
+            });
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            for (var result : pool.invokeAll(List.of(confirm, confirm))) assertTrue(result.get());
+        }
+        transactions.executeWithoutResult(tx -> {
+            var s = repository.find(owner, true);
+            assertEquals(6, s.stageIndex);
+            assertEquals(new Fraction(39502), s.cultivation);
+            assertEquals(2, s.attempts.size());
+            assertNull(s.attempt);
+            assertEquals(0, db.queryForObject("SELECT sum(failures) FROM breakthrough_progress WHERE character_id=?",
+                    Integer.class, s.characterId));
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM breakthrough_attempt WHERE world_id<>? AND attempt_id=?",
+                    Integer.class, world, UUID.fromString(attempt.get("attemptId").asText())));
+            Map.of("聚灵草", 40L, "铁锭", 10L, "筑基丹", 1L).forEach((name, count) ->
+                    assertEquals(count, s.inventory.stream().filter(i -> name.equals(i.itemCode))
+                            .findFirst().orElseThrow().quantity));
+        });
+    }
+
+    @Test
     void concurrentPillAndRollbackPreserveOneDose() throws Exception {
         long now = config.releases().lastKey();
         var pill = new GameState.Stack();

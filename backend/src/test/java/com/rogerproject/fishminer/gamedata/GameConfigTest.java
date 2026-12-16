@@ -173,6 +173,18 @@ class GameConfigTest {
         invalid("forgeLevel");
     }
 
+    @Test void masterRequiresSelfSufficientMaterialsAndAnObtainableAuxiliaryPill() throws IOException {
+        var target = Files.createDirectory(directory.resolve("test-v6"));
+        try (var files = Files.list(ROOT.resolve("test-v6"))) {
+            for (var f : files.toList()) Files.copy(f, target.resolve(f.getFileName()));
+        }
+        modify("test-v6", "stages.json", root -> object(root, "/breakthrough/斗师/inputs").remove("铁锭"));
+        invalid("斗师材料不可达");
+        modify("test-v6", "stages.json", root -> object(root, "/breakthrough/斗师/inputs").put("铁锭", 10));
+        modify("test-v6", "combat.json", root -> object(root, "/monsters/灰狼/drops").put("一阶魔核", 0));
+        invalid("筑基丹魔核不可达");
+    }
+
     private void invalid(String message) {
         var exception = assertThrows(IllegalStateException.class, () -> GameConfig.forTests(directory));
         assertTrue(exception.getMessage().contains(message), exception::getMessage);

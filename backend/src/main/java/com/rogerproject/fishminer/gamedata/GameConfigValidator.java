@@ -47,9 +47,13 @@ final class GameConfigValidator {
         // 仅沿必得且不依赖战斗的路线推导，不能用稀有掉落或互相依赖的配方证明自给。
         expand(recipes, reachable, Set.of());
         var breakthrough = object(root, "breakthrough");
-        require(reachable.contains(breakthrough.path("item").asText()), "首破材料不可达");
+        if (hasMasterRealm(root)) {
+            require(breakthrough.size() == 2, "突破目标数量");
+            checkTarget(breakthrough, "斗者", "聚气散", Set.of("凝血草"), reachable);
+            checkTarget(breakthrough, "斗师", "筑基丹", Set.of("聚灵草", "铁锭"), reachable);
+        } else require(reachable.contains(breakthrough.path("item").asText()), "首破材料不可达");
         require(reachable.containsAll(Set.of("铁剑", "回血丹", "聚灵丹")), "基础生产路线不可达");
-        if ("test-v5".equals(root.path("version").asText())) checkForge(root, reachable);
+        if (hasMasterRealm(root) || "test-v5".equals(root.path("version").asText())) checkForge(root, reachable);
         checkCombat(root, items, reachable);
         var trainable = new HashSet<String>();
         for (var recipe : recipes) {
@@ -59,8 +63,35 @@ final class GameConfigValidator {
             }
         }
         expand(recipes, reachable, trainable);
-        require(reachable.contains(breakthrough.path("pill").asText()), "辅助丹药不可达");
+        if (hasMasterRealm(root)) {
+            require(reachable.contains("聚气散"), "聚气散不可达");
+            // 魔核只用于可选辅助药，不能把随机掉落当成必需材料的自给路线。
+            require(root.at("/monsters/灰狼/drops/一阶魔核").asInt() > 0, "筑基丹魔核不可达");
+            var optional = new HashSet<>(reachable);
+            optional.add("一阶魔核");
+            var pill = object(recipes, "筑基丹");
+            require("炼丹".equals(pill.path("skill").asText()) && trainable.contains("炼丹")
+                    && pill.path("inputs").has("一阶魔核")
+                    && pill.path("inputs").properties().stream().allMatch(e -> optional.contains(e.getKey())),
+                    "筑基丹不可达");
+            probabilities(object(items, "筑基丹"), "value");
+            reachable.add("筑基丹");
+        } else require(reachable.contains(breakthrough.path("pill").asText()), "辅助丹药不可达");
         recipes.fieldNames().forEachRemaining(name -> require(reachable.contains(name), "配方不可达 " + name));
+    }
+
+    private static boolean hasMasterRealm(JsonNode root) {
+        return "test-v6".equals(root.path("version").asText());
+    }
+
+    private static void checkTarget(JsonNode targets, String name, String pill, Set<String> materials,
+                                    Set<String> reachable) {
+        var target = object(targets, name);
+        var inputs = object(target, "inputs");
+        require(pill.equals(target.path("pill").asText()), name + "辅助丹药");
+        require(inputs.size() == materials.size() && reachable.containsAll(materials), name + "材料不可达");
+        for (String material : materials) positive(inputs, material);
+        probabilities(target, "successPpm", "lossPpm", "pityPpm");
     }
 
     private static void expand(JsonNode recipes, Set<String> reachable, Set<String> trainable) {
@@ -79,12 +110,12 @@ final class GameConfigValidator {
     }
 
     private static void checkCharacter(JsonNode root) {
-        if (Set.of("test-v4", "test-v5").contains(root.path("version").asText())) checkGrowth(root);
+        if (hasMasterRealm(root) || Set.of("test-v4", "test-v5").contains(root.path("version").asText())) checkGrowth(root);
         var stages = root.path("stages");
-        require(stages.isArray() && stages.size() == 6, "阶段数量");
+        require(stages.isArray() && stages.size() == (hasMasterRealm(root) ? 9 : 6), "阶段数量");
         for (int i = 0; i < stages.size(); i++) {
             var stage = stages.get(i);
-            require((i < 3 ? "斗之气" : "斗者").equals(stage.path("realm").asText())
+            require(List.of("斗之气", "斗者", "斗师").get(i / 3).equals(stage.path("realm").asText())
                     && List.of("前期", "中期", "后期").get(i % 3).equals(stage.path("stage").asText()), "阶段 " + i);
             positive(stage, "required", "rate", "maxHp", "maxQi", "attack", "defense");
         }
@@ -98,8 +129,10 @@ final class GameConfigValidator {
             range(talents, name, 10, 30);
         }
         var breakthrough = object(root, "breakthrough");
-        positive(breakthrough, "quantity");
-        probabilities(breakthrough, "successPpm", "lossPpm", "pityPpm");
+        if (!hasMasterRealm(root)) {
+            positive(breakthrough, "quantity");
+            probabilities(breakthrough, "successPpm", "lossPpm", "pityPpm");
+        }
         var arts = object(root, "arts");
         probabilities(object(arts, "纳气诀"), "bonusPpm", "perLevelPpm");
         var skill = object(arts, "碎石掌");
@@ -112,7 +145,7 @@ final class GameConfigValidator {
     }
 
     private static boolean roundHunt(JsonNode root) {
-        return Set.of("test-v3", "test-v4", "test-v5").contains(root.path("version").asText());
+        return hasMasterRealm(root) || Set.of("test-v3", "test-v4", "test-v5").contains(root.path("version").asText());
     }
 
     private static void checkGrowth(JsonNode root) {

@@ -229,6 +229,21 @@ final class Operations {
         return new GameRejection("ATTEMPT_CHANGED", "突破条件已改变，请重新预览");
     }
 
+    private Map<String,Object> closedBreakthrough() {
+        Map<String,Object> out = new LinkedHashMap<>();
+        out.put("attemptId", null);
+        out.put("targetRealm", "");
+        out.put("pillCode", null);
+        for (String key : List.of("successPpm", "basePpm", "pityPpm", "pillPpm")) out.put(key, 0);
+        out.put("loss", "0");
+        out.put("requiredCultivation", "0");
+        out.put("materials", List.of());
+        out.put("missing", List.of());
+        out.put("available", false);
+        out.put("reason", "暂未开放后续突破");
+        return out;
+    }
+
     Map<String,Object> breakthrough(String action, JsonNode args) {
         boolean preview = action.equals("breakthrough/preview");
         boolean confirm = action.equals("breakthrough/confirm");
@@ -245,36 +260,48 @@ final class Operations {
                 return Map.of("attemptId", id);
             }
         }
-        JsonNode config = r.c.path("breakthrough");
+        var stages = r.c.path("stages");
+        int next = (s.stageIndex / 3 + 1) * 3;
+        if (next >= stages.size()) {
+            if (!preview) throw changed();
+            return closedBreakthrough();
+        }
+        String target = stages.get(next).path("realm").asText();
+        JsonNode targets = r.c.path("breakthrough");
+        JsonNode config = targets.has("item") ? targets : targets.path(target);
         String pill = preview ? args.path("pillCode").asText(null) : s.attempt.pillCode;
         if (pill != null && !config.path("pill").asText().equals(pill)) throw invalid();
-        String material = config.path("item").asText();
-        long quantity = config.path("quantity").asLong();
+        Map<String,Long> inputs = new LinkedHashMap<>();
+        if (config.has("item")) inputs.put(config.path("item").asText(), config.path("quantity").asLong());
+        else config.path("inputs").properties().forEach(e -> inputs.put(e.getKey(), e.getValue().asLong()));
         List<Map<String,String>> materials = new ArrayList<>();
-        materials.add(r.material(material, quantity));
+        inputs.forEach((item, count) -> materials.add(r.material(item, count)));
         if (pill != null) materials.add(r.material(pill, 1));
         var missing = materials.stream().filter(m -> !m.get("shortage").equals("0")).toList();
-        String reason = s.stageIndex > 2 ? "暂未开放后续突破" : s.stageIndex != 2 || !r.full() ? "修为不足"
+        String reason = !r.full() ? "修为不足"
                 : missing.isEmpty() ? "" : "材料不足";
-        long required = r.c.path("stages").get(2).path("required").asLong();
+        long required = stages.get(next - 1).path("required").asLong();
         long loss = new Fraction(required * config.path("lossPpm").asLong(), PPM).ceil();
         int base = config.path("successPpm").asInt();
         int bonus = pill != null ? r.item(pill).path("value").asInt() : 0;
         int step = config.path("pityPpm").asInt();
         int probability = Math.min(PPM, base + bonus + s.failures * step);
-        String fingerprint = String.join("|", s.configVersion, "斗者", material, Long.toString(quantity),
+        String fingerprint = String.join("|", s.configVersion, target,
+                inputs.entrySet().stream().map(e -> e.getKey() + "|" + e.getValue())
+                        .collect(java.util.stream.Collectors.joining("|")),
                 String.valueOf(pill), Long.toString(required), Integer.toString(probability), Integer.toString(s.failures));
         if (!reason.isEmpty() || s.attempt != null && !s.attempt.fingerprint.equals(fingerprint)) archive("INVALID");
         if (preview) {
             if (reason.isEmpty() && s.attempt == null) {
                 s.attempt = new Attempt();
+                s.attempt.targetRealm = target;
                 s.attempt.pillCode = pill;
                 s.attempt.fingerprint = fingerprint;
                 s.attempt.seed = Draw.seed();
             }
             Map<String,Object> out = new LinkedHashMap<>();
             out.put("attemptId", s.attempt == null ? null : s.attempt.attemptId);
-            out.put("targetRealm", "斗者");
+            out.put("targetRealm", target);
             out.put("pillCode", pill);
             out.put("successPpm", probability);
             out.put("basePpm", base);
@@ -290,7 +317,7 @@ final class Operations {
         }
         if (s.attempt == null) throw changed();
         boolean success = probability >= PPM || r.draw.roll(s.attempt.seed, 1, "breakthrough") < probability;
-        r.remove(r.stack(material, ""), quantity);
+        inputs.forEach((item, count) -> r.remove(r.stack(item, ""), count));
         if (pill != null) r.remove(r.stack(pill, ""), 1);
         Fraction restored = s.reserve;
         if (success) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useGame } from '../store'
 import { percent, owned } from '../format'
 import type { Breakthrough, Result } from '../types'
@@ -8,15 +8,28 @@ import GameButton from './GameButton.vue'
 import InkIcon from './InkIcon.vue'
 const game = useGame()
 const s = computed(() => game.saved!)
+const masterOpen = computed(() => s.value.availableActivities.some((t) => t.targetCode === '筑基丹'))
+const target = computed(() => {
+  if (s.value.realm === '斗之气') return { realm: '斗者', pill: '聚气散' }
+  if (s.value.realm === '斗者' && masterOpen.value) return { realm: '斗师', pill: '筑基丹' }
+  return null
+})
 const pill = ref(false)
 const plan = ref<Breakthrough>()
 const result = ref<Result>()
+watch(() => target.value?.realm, () => {
+  plan.value = undefined
+  pill.value = false
+})
 async function preview() {
+  const selected = target.value
+  if (!selected) return
   plan.value = undefined
   result.value = undefined
-  plan.value = await game.act<Breakthrough>('/breakthrough/preview', {
-    pillCode: pill.value ? '聚气散' : null,
+  const response = await game.act<Breakthrough>('/breakthrough/preview', {
+    pillCode: pill.value ? selected.pill : null,
   })
+  if (response?.targetRealm === target.value?.realm) plan.value = response
 }
 async function submit(confirm: boolean) {
   const attemptId = plan.value?.attemptId
@@ -31,16 +44,16 @@ async function submit(confirm: boolean) {
     <div v-if="result" role="status">
       <h3>{{ result.success ? '突破成功' : '突破失败' }}</h3>
       <p v-if="!result.success">
-        损失修为 {{ result.loss }}，储备补入 {{ result.restored }}，下次成功率
+        损失修为 {{ result.loss }}，储备补入 {{ result.restored }}，下次不使用丹药的成功率
         {{ percent(result.nextSuccessPpm) }}。
       </p>
     </div>
-    <p v-if="s.realm === '斗者'">已突破至斗者。当前版本开放至斗者后期。</p>
+    <p v-if="!target">当前版本开放至{{ s.realm }}后期。修为和储备满后修炼自动结束。</p>
     <template v-else>
-      <p>小境界自动晋升。突破斗者需手动确认。已连续失败 {{ s.failures }} 次。</p>
+      <p>小境界自动晋升。突破{{ target.realm }}需手动确认。已连续失败 {{ s.failures }} 次。</p>
       <label class="check"
-        ><input type="checkbox" v-model="pill" :disabled="game.locked" @change="preview" />使用聚气散（持有
-        {{ owned(s.inventory, '聚气散') }}）</label
+        ><input type="checkbox" v-model="pill" :disabled="game.locked" @change="preview" />使用{{ target.pill }}（持有
+        {{ owned(s.inventory, target.pill) }}）</label
       >
       <GameButton :busy="game.busy" :disabled="game.locked" @click="preview">{{
         plan ? '重新预览' : '预览突破'
