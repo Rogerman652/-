@@ -26,8 +26,17 @@ const skill = computed(() => s.value.arts[s.value.equippedSkill])
 const choice = ref<{ name: string; action: 'learn' | 'equip' }>()
 const selected = computed(() => choice.value && catalog.value[choice.value.name])
 const statNames: Record<string, string> = {
+  cultivation: '修炼效率', coreBonusPpm: '魔核相对掉率',
   speedPpm: '狩猎速度', attack: '攻击', defense: '防御', maxQi: '斗气上限', maxHp: '生命上限',
   critChancePpm: '暴击率', dodgePpm: '闪避率', skill: '斗技倍率',
+}
+const insights = computed(() => Object.entries(s.value.insights ?? {}))
+function inheritanceText(method: Method) {
+  const progress = method.inheritance
+  if (!progress) return ''
+  if (progress.ratioPpm === 0) return '同流派传承 · ' + method.prerequisite + '达到 Lv.' + method.requiredLevel + ' 后可传承'
+  return method.prerequisite + ' Lv.' + method.ownedLevel + ' 传承 ' + percent(progress.ratioPpm)
+    + '（' + progress.totalXp + ' 经验） · 学会后 Lv.' + progress.level + '，' + progress.xp + ' / ' + progress.requiredXp
 }
 const visible = computed(() => {
   const list = Object.entries(catalog.value)
@@ -126,6 +135,14 @@ async function confirm() {
         @click="study(s.equippedSkill)">{{ studyLabel(s.equippedSkill, skill) }}</GameButton>
     </article>
     <template v-else>
+      <section v-if="s.insights" class="insights" aria-label="永久感悟">
+        <strong>永久感悟</strong>
+        <span v-if="!insights.length">功法达到 Lv.10 后自动生效，换功保留。</span>
+        <template v-else>
+          <span v-for="[key, value] in insights" :key="key">{{ statNames[key] }} +{{ percent(value) }}</span>
+          <small>同类相加，换功保留</small>
+        </template>
+      </section>
       <p v-if="s.attributes.growth">主修达到 Lv.3、5、7、10 时，平台期额外加成上限依次提升至 5%、10%、15%、20%。</p>
       <div v-if="tab === '功法阁'" class="chips filters">
         <button v-for="key in ['全部', '可解锁', '已学习', '未解锁']" :key="key"
@@ -148,7 +165,7 @@ async function confirm() {
           <p v-if="m.learned && s.arts[name].requiredXp === '0'">熟练度 Lv.{{ s.arts[name].level }} · 已满级</p>
           <ProgressBar v-else-if="m.learned" :title="'熟练度 Lv.' + s.arts[name].level"
             :value="s.arts[name].xp" :max="s.arts[name].requiredXp" />
-          <p>修炼效率 +{{ percent(m.effectPpm) }}
+          <p><template v-if="m.insight">{{ m.learned ? '主修时' : 'Lv.1 主修时' }} · </template>修炼效率 +{{ percent(m.effectPpm) }}
             <small v-if="m.learned && m.nextEffectPpm !== m.effectPpm"> → 下级 +{{ percent(m.nextEffectPpm) }}</small>
           </p>
           <p v-for="(value, key) in m.bonuses" :key="key">
@@ -156,7 +173,11 @@ async function confirm() {
             <small v-if="m.learned && m.nextBonuses[key] !== value"> → 下级 +{{ bonusText(key, m.nextBonuses[key]) }}</small>
           </p>
           <p class="passive">{{ m.passive }}</p>
+          <p v-if="m.insight" :class="{ accent: m.insight.active }">
+            {{ m.insight.active ? '感悟已生效' : '圆满感悟' }} · {{ statNames[m.insight.stat] }} +{{ percent(m.insight.bonusPpm) }}
+          </p>
           <template v-if="!m.learned">
+            <p v-if="m.inheritance" class="inheritance">{{ inheritanceText(m) }}</p>
             <p :class="m.stageMet ? 'accent' : 'danger'">{{ m.stage }} · {{ m.stageMet ? '已达到' : '未达到' }}</p>
             <p v-if="m.prerequisite" :class="m.ownedLevel >= m.requiredLevel ? 'accent' : 'danger'">
               {{ m.prerequisite }} Lv.{{ m.ownedLevel }} / {{ m.requiredLevel }}
@@ -188,6 +209,10 @@ async function confirm() {
     <Modal v-if="choice && selected" :title="(choice.action === 'learn' ? '学习' : '主修') + choice.name"
       @close="choice = undefined">
       <template v-if="choice.action === 'learn'">
+        <template v-if="selected.inheritance">
+          <p class="inheritance">{{ inheritanceText(selected) }}</p>
+          <p>仅首次学习时按前置功法等级结算，之后补练不会追加经验。</p>
+        </template>
         <p>学习后保留当前主修，将消耗以下材料。</p>
         <p v-for="item in selected.materials" :key="item.itemCode">{{ item.itemCode }} × {{ item.required }}</p>
       </template>
@@ -212,6 +237,8 @@ async function confirm() {
 <style scoped>
 .library-tabs button { padding: 8px 2px; font-size: clamp(15px, 2vw, 19px); }
 .summary { margin: 16px 0 8px; color: var(--accent); }
+.insights { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; margin-block: 12px; padding-block: 10px; border-block: 1px solid var(--border); }
+.insights strong, .inheritance { color: var(--accent); }
 .filters { margin-block: 14px; }
 .filters button { padding: 6px 12px; }
 .manuals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 14px; }

@@ -175,6 +175,36 @@ class GameFlowTest {
         assertEquals(learned.at("/snapshot/methodCatalog/铁壁诀/after"), equipped.at("/snapshot/attributes"));
     }
 
+    @Test void learningUsesSettledLevelAndDoesNotReapplyInheritanceOnReplay() throws Exception {
+        now = CONFIG.releases().lastKey();
+        sync();
+        state.stageIndex = 3;
+        state.arts.get("纳气诀").level = 10;
+        var pre = new GameState.Progress();
+        pre.level = 4;
+        state.arts.put("赤炎诀", pre);
+        Map.of("魔兽皮", 50, "一阶魔核", 10).forEach((name, count) -> {
+            var stack = new GameState.Stack();
+            stack.itemCode = name;
+            stack.quantity = count;
+            state.inventory.add(stack);
+        });
+        var before = action("activities/start", Map.of("type","STUDY","targetCode","赤炎诀")).path("snapshot");
+        assertEquals(10000, before.at("/insights/cultivation").asInt());
+        assertTrue(before.at("/methodCatalog/纳气诀/insight/active").asBoolean());
+        assertEquals("22.5", before.at("/methodCatalog/烈焰诀/inheritance/totalXp").textValue());
+        now += 40 * 60_000;
+        var key = UUID.randomUUID();
+        var target = Map.of("targetCode","烈焰诀");
+        var result = call("arts/learn", target, key, 200).path("data");
+        assertEquals(3, result.at("/snapshot/arts/烈焰诀/level").asInt());
+        assertEquals("15", result.at("/snapshot/arts/烈焰诀/xp").textValue());
+        assertTrue(result.at("/snapshot/methodCatalog/烈焰诀/inheritance").isMissingNode());
+        assertEquals(result, call("arts/learn", target, key, 200).path("data"));
+        call("arts/learn", target, UUID.randomUUID(), 422);
+        assertEquals("15", sync().at("/snapshot/arts/烈焰诀/xp").textValue());
+    }
+
     private long herbs() {
         return state.inventory.stream().filter(i -> i.itemCode.equals("凝血草")).mapToLong(i -> i.quantity).sum();
     }

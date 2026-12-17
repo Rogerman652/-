@@ -91,6 +91,8 @@ class GamePersistenceIntegrationTest {
             second.power = new Fraction(123, 7);
             second.toxicity = new Fraction(55, 4);
             second.arts.put("赤炎诀", new GameState.Progress());
+            second.arts.get("赤炎诀").level = 10;
+            assertEquals(10000L, engine.insights(second).get("attack"));
             second.equippedMethod = "赤炎诀";
             second.stateVersion++;
             repository.save(second);
@@ -99,6 +101,7 @@ class GamePersistenceIntegrationTest {
             assertEquals(Fraction.ZERO, repository.find(player, true).power);
             assertEquals(Fraction.ZERO, repository.find(player, true).toxicity);
             assertFalse(repository.find(player, true).arts.containsKey("赤炎诀"));
+            assertTrue(engine.insights(repository.find(player, true)).isEmpty());
             gather(first);
             assertTrue(engine.advance(first, MIDNIGHT - 15_000));
             first.catchupTargetAtMs = MIDNIGHT;
@@ -370,24 +373,43 @@ class GamePersistenceIntegrationTest {
         });
     }
 
-    @Test
-    void concurrentMethodLearningAndSlotRollback() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"赤炎诀", "烈焰诀"})
+    void concurrentMethodLearningAndSlotRollback(String method) throws Exception {
+        boolean inherit = method.equals("烈焰诀");
         UUID id = transactions.execute(tx -> {
             UUID player = player();
             var state = create(player, world);
             assertTrue(engine.advance(state, config.releases().lastKey()));
-            state.stageIndex = 1;
+            state.stageIndex = inherit ? 3 : 1;
+            if (inherit) {
+                var pre = new GameState.Progress();
+                pre.level = 3;
+                state.arts.put("赤炎诀", pre);
+                var cores = new GameState.Stack();
+                cores.itemCode = "一阶魔核";
+                cores.quantity = 10;
+                state.inventory.add(cores);
+            }
             state.wolfKills = 20;
             var hides = new GameState.Stack();
             hides.itemCode = "魔兽皮";
-            hides.quantity = 25;
+            hides.quantity = inherit ? 65 : 25;
             state.inventory.add(hides);
             state.stateVersion++;
             repository.save(state);
             return player;
         });
         var barrier = new CyclicBarrier(2);
-        var target = json.createObjectNode().put("targetCode","赤炎诀");
+        var target = json.createObjectNode().put("targetCode",method);
+        transactions.executeWithoutResult(tx -> {
+            var state = repository.find(id, true);
+            engine.execute(state, "arts/learn", target);
+            state.stateVersion++;
+            repository.save(state);
+            assertTrue(repository.find(id, false).arts.containsKey(method));
+            tx.setRollbackOnly();
+        });
         Callable<Boolean> learn = () -> {
             barrier.await(10, TimeUnit.SECONDS);
             return transactions.execute(tx -> {
@@ -413,7 +435,10 @@ class GamePersistenceIntegrationTest {
             var state = repository.find(id, true);
             assertEquals(20, state.wolfKills);
             assertEquals(15, state.inventory.stream().filter(i -> i.itemCode.equals("魔兽皮")).findFirst().orElseThrow().quantity);
-            assertEquals("赤炎诀", state.equippedMethod);
+            assertEquals(method, state.equippedMethod);
+            assertEquals(inherit ? 2 : 1, state.arts.get(method).level);
+            assertEquals(inherit ? new Fraction(25, 2) : Fraction.ZERO, state.arts.get(method).xp);
+            assertFalse(state.inventory.stream().anyMatch(i -> i.itemCode.equals("一阶魔核")));
             engine.execute(state, "arts/equip", json.createObjectNode().put("targetCode","纳气诀"));
             state.stateVersion++;
             repository.save(state);
@@ -421,7 +446,7 @@ class GamePersistenceIntegrationTest {
             tx.setRollbackOnly();
         });
         transactions.executeWithoutResult(tx ->
-                assertEquals("赤炎诀", repository.find(id, false).equippedMethod));
+                assertEquals(method, repository.find(id, false).equippedMethod));
     }
 
     @Test

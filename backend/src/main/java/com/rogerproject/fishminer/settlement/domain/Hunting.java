@@ -19,7 +19,7 @@ final class Hunting {
 
     HuntRound plan(String name) {
         var enemy = r.c.path("monsters").path(name);
-        long speed = r.bonus("speedPpm", r.methodLevel()) + r.passive("speedPpm");
+        long speed = r.bonus("speedPpm", r.methodLevel()) + r.passive("speedPpm") + r.insight("speedPpm");
         long duration = new Fraction(enemy.path("periodMs").asLong())
                 .mul(enemy.path("referenceAttack").asLong()).div(r.stat("attack"))
                 .mul(r.c.at("/arts/碎石掌/multiplierPpm").asLong()).div(r.skill().get("effectPpm"))
@@ -32,7 +32,7 @@ final class Hunting {
         var drops = new LinkedHashMap<String,Long>();
         for (var e : enemy.path("drops").properties()) {
             String item = e.getKey();
-            long bonus = "一阶魔核".equals(item) ? r.passive("coreBonusPpm")
+            long bonus = "一阶魔核".equals(item) ? r.passive("coreBonusPpm") + r.insight("coreBonusPpm")
                     : "装备".equals(r.item(item).path("category").asText()) ? r.passive("gearBonusPpm") : 0;
             Fraction chance = new Fraction(e.getValue().asLong()).mul(PPM + bonus).div(PPM);
             if ("狼牙坠".equals(item)) chance = chance.mul(100 + r.talent("福缘")).div(100);

@@ -53,6 +53,7 @@ it('previews without spending, confirms learning, compares equipment and studies
     await flushPromises()
   }
   const before = api.mock.calls.length
+  expect(wrapper.text()).not.toContain('永久感悟')
   await click('功法阁')
   await click('可解锁')
   await click('学习功法')
@@ -73,5 +74,58 @@ it('previews without spending, confirms learning, compares equipment and studies
   await click('确认装备')
   expect(api.mock.calls.at(-1)?.slice(0, 2)).toEqual(['/arts/equip', { targetCode: '铁壁诀' }])
   expect(wrapper.text()).toContain('主修 · 铁壁诀')
+  wrapper.unmount()
+})
+
+it('shows active insights, previews inheritance without mutation and renders the learned progress', async () => {
+  setActivePinia(createPinia())
+  const game = useGame()
+  const api = vi.mocked(request)
+  const basic = {
+    learned: true, element: '火', style: '烈焰', bonuses: {}, nextBonuses: {}, materials: [],
+    effectPpm: 120000, nextEffectPpm: 130000, insight: { stat: 'attack', bonusPpm: 10000, active: false },
+  }
+  const next = {
+    ...basic, learned: false, available: true, prerequisite: '赤炎诀', requiredLevel: 3, ownedLevel: 3,
+    insight: { stat: 'attack', bonusPpm: 20000, active: false },
+    inheritance: { ratioPpm: 50000, totalXp: '22.5', level: 2, xp: '12.5', requiredXp: '20' },
+  }
+  const snapshot = {
+    characterId: 'test', worldCode: 'default', stateVersion: '1', equippedMethod: '赤炎诀',
+    equippedSkill: '碎石掌', attributes: {}, insights: { cultivation: 10000 },
+    arts: { 纳气诀: { level: 10, xp: '0', requiredXp: '0' }, 赤炎诀: { level: 3, xp: '0', requiredXp: '30' } },
+    methodCatalog: {
+      纳气诀: { ...basic, element: '无', insight: { stat: 'cultivation', bonusPpm: 10000, active: true } },
+      赤炎诀: basic, 烈焰诀: next,
+    },
+  }
+  api.mockResolvedValueOnce({ authenticated: true, account: 'test', csrfToken: 'token' })
+    .mockResolvedValueOnce({ snapshot }).mockResolvedValueOnce({ snapshot })
+  await game.init()
+  const wrapper = mount(MethodLibrary, {
+    global: { stubs: { Modal: { template: '<aside><slot /></aside>' } } },
+  })
+  expect(wrapper.get('.insights').text()).toContain('修炼效率 +1%')
+  expect(wrapper.text()).toContain('感悟已生效')
+  const before = api.mock.calls.length
+  const click = async (title: string) => {
+    await wrapper.findAll('button').find(b => b.text() === title)!.trigger('click')
+    await flushPromises()
+  }
+  await click('功法阁')
+  expect(wrapper.text()).toContain('Lv.1 主修时')
+  expect(wrapper.text()).toContain('圆满感悟 · 攻击 +2%')
+  expect(wrapper.get('.inheritance').text()).toContain('传承 5%（22.5 经验）')
+  await click('学习功法')
+  expect(wrapper.get('aside').text()).toContain('学会后 Lv.2，12.5 / 20')
+  expect(api.mock.calls.length).toBe(before)
+  api.mockResolvedValueOnce({ snapshot: {
+    ...snapshot, stateVersion: '2', arts: { ...snapshot.arts, 烈焰诀: next.inheritance },
+    methodCatalog: { ...snapshot.methodCatalog, 烈焰诀: { ...next, learned: true, inheritance: undefined } },
+  } })
+  await click('确认学习')
+  expect(wrapper.text()).toContain('熟练度 Lv.2')
+  expect(wrapper.text()).toContain('12.5 / 20')
+  expect(wrapper.find('.inheritance').exists()).toBe(false)
   wrapper.unmount()
 })

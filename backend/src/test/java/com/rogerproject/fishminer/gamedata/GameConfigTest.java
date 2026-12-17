@@ -185,6 +185,25 @@ class GameConfigTest {
         invalid("筑基丹魔核不可达");
     }
 
+    @Test void insightsAndInheritanceAreValidatedAtLoadTime() throws IOException {
+        var target = Files.createDirectory(directory.resolve("test-v7"));
+        try (var files = Files.list(ROOT.resolve("test-v7"))) {
+            for (var f : files.toList()) Files.copy(f, target.resolve(f.getFileName()));
+        }
+        modify("test-v7", "arts.json", root -> object(root, "/arts/赤炎诀/insight").put("stat", "maxQi"));
+        invalid("感悟属性");
+        modify("test-v7", "arts.json", root -> {
+            object(root, "/arts/赤炎诀/insight").put("stat", "attack");
+            object(root, "/inheritance/1").put("ratioPpm", 50000);
+        });
+        invalid("ratioPpm");
+        modify("test-v7", "arts.json", root -> {
+            object(root, "/inheritance/1").put("ratioPpm", 100000);
+            object(root, "/arts/烈焰诀").put("prerequisite", "铁壁诀");
+        });
+        invalid("跨流派前置");
+    }
+
     private void invalid(String message) {
         var exception = assertThrows(IllegalStateException.class, () -> GameConfig.forTests(directory));
         assertTrue(exception.getMessage().contains(message), exception::getMessage);

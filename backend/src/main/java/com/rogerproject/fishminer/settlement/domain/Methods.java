@@ -43,6 +43,27 @@ final class Methods {
                 s.arts.containsKey(pre) ? s.arts.get(pre).level : 0, def.path("requiredKills").asInt(), materials);
     }
 
+    private record Inheritance(int ratioPpm, Fraction totalXp, GameState.Progress start) {
+        Map<String,Object> preview() {
+            return Map.of("ratioPpm", ratioPpm, "totalXp", totalXp.decimal(), "level", start.level,
+                    "xp", start.xp.decimal(), "requiredXp", Long.toString(Progression.requiredXp(true, false, false, start.level)));
+        }
+    }
+
+    // 预览和扣料后的初始进度共用参悟的逐级扣除规则，前置功法本身不变。
+    private Inheritance inheritance(JsonNode def, Requirements req) {
+        if (!r.c.has("inheritance") || req.prerequisite().isEmpty()
+                || !def.path("style").equals(arts.path(req.prerequisite()).path("style"))) return null;
+        int ratio = 0;
+        for (var tier : r.c.path("inheritance")) {
+            if (req.ownedLevel() >= tier.path("level").asInt()) ratio = tier.path("ratioPpm").asInt();
+        }
+        var xp = new Fraction(Progression.totalArtXp(), PPM).mul(ratio);
+        var start = new GameState.Progress();
+        level(start, xp, true, false, false);
+        return new Inheritance(ratio, xp, start);
+    }
+
     void change(String name, boolean learn) {
         var def = arts.path(name);
         if (!def.has("grade")) throw missing();
@@ -61,7 +82,8 @@ final class Methods {
         for (var item : def.path("inputs").properties()) {
             r.remove(r.stack(item.getKey(), ""), item.getValue().asLong());
         }
-        s.arts.put(name, new GameState.Progress());
+        var inherited = inheritance(def, req);
+        s.arts.put(name, inherited == null ? new GameState.Progress() : inherited.start());
         r.checkEnd();
     }
 
@@ -87,6 +109,13 @@ final class Methods {
             row.put("ownedLevel", req.ownedLevel());
             row.put("requiredKills", req.requiredKills());
             row.put("materials", req.materials());
+            if (def.has("insight")) {
+                var effect = def.path("insight");
+                row.put("insight", Map.of("stat", effect.path("stat").asText(), "bonusPpm", effect.path("bonusPpm").asInt(),
+                        "active", learned && level == 10));
+                var inherited = learned ? null : inheritance(def, req);
+                if (inherited != null) row.put("inheritance", inherited.preview());
+            }
             row.put("effectPpm", preview.methodBonus(level));
             row.put("nextEffectPpm", preview.methodBonus(next));
             row.put("bonuses", bonuses(preview, def, level));

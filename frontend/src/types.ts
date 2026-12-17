@@ -118,7 +118,10 @@ export interface Item {
   speedPpm: number
   successPpm: number
 }
+export type InsightStat = 'cultivation' | 'attack' | 'defense' | 'maxHp' | 'speedPpm' | 'coreBonusPpm'
 export interface Method {
+  insight?: { stat: InsightStat; bonusPpm: number; active: boolean }
+  inheritance?: { ratioPpm: number; totalXp: string; level: number; xp: string; requiredXp: string }
   hunt?: HuntRound | null
   grade: string
   element: string
@@ -141,6 +144,7 @@ export interface Method {
   skill: Pick<Art, 'effectPpm' | 'cost' | 'cooldownMs'>
 }
 export interface Snapshot {
+  insights?: Partial<Record<InsightStat, number>>
   slotEnhancements?: Record<string, number>
   hunt?: HuntRound | null
   supplyCenti?: number

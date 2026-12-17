@@ -1,0 +1,44 @@
+{
+  "gathering": {
+    "凝血草": {
+      "skill": "采药",
+      "level": 1,
+      "periodMs": 30000,
+      "inputs": {},
+      "item": "凝血草",
+      "quantity": 1,
+      "successPpm": 1000000,
+      "extraPpm": 100000,
+      "rarePpm": 5000,
+      "skillXp": 10,
+      "masteryXp": 5,
+      "rareItem": "百年凝血草"
+    },
+    "聚灵草": {
+      "skill": "采药",
+      "level": 1,
+      "periodMs": 30000,
+      "inputs": {},
+      "item": "聚灵草",
+      "quantity": 1,
+      "successPpm": 1000000,
+      "extraPpm": 100000,
+      "rarePpm": 0,
+      "skillXp": 10,
+      "masteryXp": 5
+    },
+    "铁矿石": {
+      "skill": "挖矿",
+      "level": 1,
+      "periodMs": 30000,
+      "inputs": {},
+      "item": "铁矿石",
+      "quantity": 1,
+      "successPpm": 1000000,
+      "extraPpm": 100000,
+      "rarePpm": 0,
+      "skillXp": 10,
+      "masteryXp": 5
+    }
+  }
+}

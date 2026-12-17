@@ -45,6 +45,7 @@ final class GameView {
                 "stopOnMissing", state.stopOnMissing, "skillReadyAtMs", deadline(state.skillReadyAtMs),
                 "medicineReadyAtMs", deadline(state.potionReadyAtMs)));
         if (config.has("enhancements")) result.put("slotEnhancements", Map.copyOf(state.slotEnhancements));
+        if (config.has("inheritance")) result.put("insights", engine.insights(state));
         return result;
     }
 

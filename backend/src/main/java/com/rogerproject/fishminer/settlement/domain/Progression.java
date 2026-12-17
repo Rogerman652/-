@@ -4,6 +4,12 @@ package com.rogerproject.fishminer.settlement.domain;
 public final class Progression {
     private Progression() {}
 
+    static long totalArtXp() {
+        long total = 0;
+        for (int level = 1; level < 10; level++) total += requiredXp(true, false, false, level);
+        return total;
+    }
+
     public static long requiredXp(boolean art, boolean gathering, boolean mastery, int level) {
         if (level < 1) throw new IllegalArgumentException("Invalid level");
         if (art) return level >= 10 ? 0 : 10L * level;

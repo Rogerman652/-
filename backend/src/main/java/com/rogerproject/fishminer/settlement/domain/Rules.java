@@ -18,6 +18,7 @@ final class Rules {
 
     private final String methodName;
     private final JsonNode method;
+    private Map<String,Long> insightTotals;
 
     Rules(GameState s, JsonNode config, Draw draw) {
         this(s, config, draw, s.equippedMethod);
@@ -96,6 +97,22 @@ final class Rules {
 
     long passive(String key) { return method.path("passive").path(key).asLong(); }
 
+    // 同一版本的一个结算批次可包含大量狩猎轮次，仅在参悟圆满时失效。
+    Map<String,Long> insights() {
+        if (!c.has("inheritance")) return Map.of();
+        if (insightTotals != null) return insightTotals;
+        var totals = new TreeMap<String,Long>();
+        s.arts.forEach((name, progress) -> {
+            if (progress.level != 10) return;
+            var effect = c.path("arts").path(name).path("insight");
+            if (effect.isObject()) totals.merge(effect.path("stat").asText(), effect.path("bonusPpm").asLong(), Long::sum);
+        });
+        insightTotals = Map.copyOf(totals);
+        return insightTotals;
+    }
+
+    long insight(String key) { return insights().getOrDefault(key, 0L); }
+
     long bonus(String key, int level) {
         var value = method.path("stats").path(key);
         return value.path("base").asLong() + (level - 1) * value.path("step").asLong();
@@ -133,7 +150,7 @@ final class Rules {
             if (st.slot != null && st != omit && key.equals(st.stat)) n += contribution(st, enhancement(st));
         }
         if (wear != null && key.equals(wear.stat)) n += contribution(wear, wearLevel);
-        long ratio = PPM + bonus(key, methodLevel());
+        long ratio = PPM + bonus(key, methodLevel()) + insight(key);
         if (key.equals("maxHp") || key.equals("defense")) ratio += talent("根骨") * 10_000L;
         return n * ratio / PPM;
     }
@@ -144,7 +161,7 @@ final class Rules {
     }
 
     Fraction basePerMinute() {
-        long bonus = methodBonus(methodLevel());
+        long bonus = methodBonus(methodLevel()) + insight("cultivation");
         if (s.buffUntilMs > s.settledAtMs) bonus += item("凝神丹").path("value").asLong();
         return new Fraction(stage().path("rate").asLong() * (PPM + bonus + talent("资质") * 10_000L), PPM);
     }
@@ -389,6 +406,7 @@ final class Rules {
                 var p = s.arts.get(a.targetCode);
                 Fraction xp = remaining.mul(studyRate());
                 Fraction overflow = level(p, xp, true, false, false);
+                if (p.level == 10) insightTotals = null;
                 gain(a.targetCode + "经验", xp.sub(overflow));
                 remaining = overflow.div(studyRate());
             } else {

@@ -81,7 +81,7 @@ final class GameConfigValidator {
     }
 
     private static boolean hasMasterRealm(JsonNode root) {
-        return "test-v6".equals(root.path("version").asText());
+        return Set.of("test-v6", "test-v7").contains(root.path("version").asText());
     }
 
     private static void checkTarget(JsonNode targets, String name, String pill, Set<String> materials,
@@ -176,8 +176,42 @@ final class GameConfigValidator {
         }
     }
 
+    private static void checkInheritance(JsonNode root, JsonNode arts) {
+        var tiers = root.path("inheritance");
+        require(tiers.isArray() && tiers.size() == 4, "传承档位");
+        int ratio = 0;
+        for (int i = 0; i < tiers.size(); i++) {
+            int level = List.of(3, 5, 7, 10).get(i);
+            range(tiers.get(i), "level", level, level);
+            ratio = range(tiers.get(i), "ratioPpm", ratio + 1, ONE - 1);
+        }
+        var styles = new HashSet<String>();
+        for (var entry : arts.properties()) {
+            var def = entry.getValue();
+            if (entry.getKey().equals("碎石掌")) {
+                require(!def.has("insight"), "斗技不能提供感悟");
+                continue;
+            }
+            var insight = object(def, "insight");
+            require(Set.of("cultivation", "attack", "defense", "maxHp", "speedPpm", "coreBonusPpm")
+                    .contains(insight.path("stat").asText()), entry.getKey() + "感悟属性");
+            range(insight, "bonusPpm", 1, ONE);
+            if (def.has("prerequisite")) {
+                var pre = object(arts, def.path("prerequisite").asText());
+                String style = def.path("style").asText();
+                if (style.equals(pre.path("style").asText())) {
+                    require(styles.add(style) && def.path("requiredLevel").asInt() == 3, "传承前置");
+                } else require(entry.getKey().equals("聚元诀") && "纳气诀".equals(def.path("prerequisite").asText()),
+                        "跨流派前置");
+            }
+        }
+        require(styles.equals(Set.of("烈焰","磐石","长生","疾风","雷霆","归元")), "同流派传承");
+    }
+
     private static void checkMethods(JsonNode root, JsonNode arts) {
         require(arts.size() == 14, "功法及斗技数量");
+        if ("test-v7".equals(root.path("version").asText())) checkInheritance(root, arts);
+        else require(!root.has("inheritance"), "历史配置不支持传承");
         var skill = arts.path("碎石掌");
         for (var entry : arts.properties()) {
             String name = entry.getKey();
