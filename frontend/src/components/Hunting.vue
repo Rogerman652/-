@@ -3,22 +3,24 @@ import { computed } from 'vue'
 import { percent } from '../format'
 import { elapsed, forecast, rounded } from '../hunting'
 import { link } from '../navigation'
-import type { HuntRound, Snapshot } from '../types'
+import type { HuntRound, Preview, Snapshot } from '../types'
 import GainList from './GainList.vue'
 import InkIcon from './InkIcon.vue'
 import ProgressBar from './ProgressBar.vue'
 
-const props = defineProps<{ snapshot: Snapshot; hunt: HuntRound; now: number }>()
-const current = computed(() => props.snapshot.activity?.huntRound)
+const props = defineProps<{ snapshot: Snapshot; hunt: HuntRound; monster: NonNullable<Preview['monster']>; now: number }>()
+const current = computed(() => props.snapshot.activity?.targetCode === props.monster.name
+  ? props.snapshot.activity.huntRound : null)
 const progress = computed(() => elapsed(props.snapshot, props.now))
-const estimate = computed(() => forecast(props.snapshot, props.hunt, props.now))
+const estimate = computed(() => forecast(props.snapshot, props.hunt, props.now, props.monster.name))
 </script>
 
 <template>
   <section class="hunt">
     <div class="split">
-      <span>{{ snapshot.monster.map }} · 累计击败 {{ snapshot.wolfKills }} 只</span>
-      <RouterLink :to="link({ type: 'STUDY', targetCode: snapshot.equippedMethod })">
+      <span>{{ monster.map }} · 攻击 {{ monster.attack }}
+        <template v-if="monster.name === '灰狼'"> · 累计击败灰狼 {{ snapshot.wolfKills }} 只</template></span>
+      <RouterLink :to="{ name: 'study', query: { target: snapshot.equippedMethod, hunt: monster.name } }">
         主修 · {{ snapshot.equippedMethod }} ↗
       </RouterLink>
     </div>
@@ -26,6 +28,8 @@ const estimate = computed(() => forecast(props.snapshot, props.hunt, props.now))
       <ProgressBar title="本轮狩猎" :value="progress" :max="current.periodMs"
         :caption="progress >= current.periodMs ? '等待结算' : '剩余 ' + Math.ceil((current.periodMs - progress) / 1000) + ' 秒'" />
       <small>本轮 {{ current.periodMs / 1000 }} 秒，完成扣 {{ current.costCenti / 100 }} 点。换功、换装从下一轮生效。</small>
+      <p v-if="current.methodCode">本轮实战经验归 {{ current.methodCode }}、{{ current.skillCode }}</p>
+      <p v-else-if="snapshot.studyBoostMs != null">旧版在途轮次，从下一轮开始获得实战经验。</p>
     </div>
     <div class="stats">
       <div><small>预计击杀 / 时</small><strong>{{ estimate.kills }} 只</strong></div>

@@ -66,21 +66,30 @@ public final class GameEngine {
                 || Set.of("test-v1", "test-v2", "test-v3", "test-v4", "test-v5").contains(state.configVersion)
                 && "test-v6".equals(next)
                 || Set.of("test-v1", "test-v2", "test-v3", "test-v4", "test-v5", "test-v6").contains(state.configVersion)
-                && "test-v7".equals(next);
+                && "test-v7".equals(next)
+                || Set.of("test-v1", "test-v2", "test-v3", "test-v4", "test-v5", "test-v6", "test-v7")
+                .contains(state.configVersion) && "test-v8".equals(next);
     }
 
     // 旧档已结算的区间不重放。跨入周期版时丢弃未完成的战场，保留计数和累计收益。
     private Rules upgrade(GameState s) {
         var next = at(s.settledAtMs);
-        if (next.has("growth") && !history(s).has("growth")) {
+        var old = history(s);
+        if (next.has("growth") && !old.has("growth")) {
             // 仅换算存量进度，已结算的活动报告和在途狩猎参数保持原值。
-            var oldStages = history(s).path("stages");
+            var oldStages = old.path("stages");
             var stages = next.path("stages");
             int last = s.stageIndex / 3 * 3 + 2;
             s.cultivation = s.cultivation.mul(stages.get(s.stageIndex).path("required").asLong())
                     .div(oldStages.get(s.stageIndex).path("required").asLong());
             s.reserve = s.reserve.mul(stages.get(last).path("required").asLong())
                     .div(oldStages.get(last).path("required").asLong());
+        }
+        if (next.has("artXp") && !old.has("artXp")) {
+            for (var p : s.arts.values()) {
+                if (p.level < 10) p.xp = p.xp.mul(Progression.artRequired(next, p.level))
+                        .div(Progression.artRequired(old, p.level));
+            }
         }
         s.configVersion = next.path("version").asText();
         Rules r = rules(s);
@@ -95,6 +104,10 @@ public final class GameEngine {
             r.checkEnd();
         }
         return r;
+    }
+
+    public String studyXpPerMinute(GameState state) {
+        return rules(state).studyRate().mul(60_000).decimal();
     }
 
     public GameState.HuntRound hunt(GameState s) {
@@ -171,10 +184,17 @@ public final class GameEngine {
                 end = Math.min(end, day.plusDays(1).atStartOfDay(SHANGHAI).toInstant().toEpochMilli());
             }
             end = r.nextTime(end);
+            var before = s.activity;
+            long previousRound = before == null ? 0 : before.roundNo;
             count += r.accrue(end);
             if (s.buffUntilMs <= end) s.buffUntilMs = 0;
             if (nextVersion != null && nextVersion == end) {
                 r = upgrade(s);
+                // 恰在生效点完成旧轮时，新一轮从此刻起按新版锁定。已提交的在途轮不受影响。
+                if (r.c.has("artXp") && before != null && before == s.activity && before.huntRound != null
+                        && before.roundNo != previousRound) {
+                    before.huntRound = new Hunting(r).plan(before.targetCode);
+                }
             }
             if (s.activity != null && "HUNTING".equals(s.activity.type) && !r.roundHunt() && r.valid(s.activity)) {
                 count += new Combat(r).tick(false);

@@ -12,16 +12,18 @@ export function elapsed(s: HuntState, now: number) {
 }
 
 // 只估算当前属性不变时的产量。库存、实际进度和掉落都由服务端决定。
-export function forecast(s: HuntState, plan: HuntRound, now = s.settledAtMs) {
-  const current = s.activity?.huntRound
+export function forecast(s: HuntState, plan: HuntRound, now = s.settledAtMs, target?: string) {
+  const current = !target || s.activity?.targetCode === target ? s.activity?.huntRound : undefined
   const pills = owned(s.inventory, '回血丹')
   const pill = s.pillCenti
   if (!pill || s.supplyCenti == null) throw new Error('狩猎快照缺少补给数据')
   const supply = BigInt(pills) * BigInt(pill) + BigInt(s.supplyCenti) - BigInt(current?.costCenti ?? 0)
   const rounds = supply / BigInt(plan.costCenti)
-  const remaining = (current?.periodMs ?? 0) - elapsed(s, now)
+  const remaining = (current?.periodMs ?? 0) - (current ? elapsed(s, now) : 0)
   const kills = 3600000 / plan.periodMs
-  const drops = Object.entries(plan.drops).map(([name, rate]) => ({
+  const base = { ...plan.drops }
+  if (plan.extraHidePpm) base.魔兽皮 ??= 0
+  const drops = Object.entries(base).map(([name, rate]) => ({
     name, rate, expected: rounded(kills * (rate + (name === '魔兽皮' ? plan.extraHidePpm : 0)) / 1e6),
   }))
   return {
@@ -31,9 +33,9 @@ export function forecast(s: HuntState, plan: HuntRound, now = s.settledAtMs) {
   }
 }
 
-export function huntComparison(s: HuntState, before: HuntRound, after: HuntRound) {
+export function huntComparison(s: HuntState, before: HuntRound, after: HuntRound, target?: string) {
   function metrics(plan: HuntRound) {
-    const f = forecast(s, plan)
+    const f = forecast(s, plan, s.settledAtMs, target)
     const rows: Record<string, string> = {
       '击杀 / 时': String(f.kills), '耗丹 / 时': String(f.doses), 预计续航: f.time,
     }
@@ -41,5 +43,5 @@ export function huntComparison(s: HuntState, before: HuntRound, after: HuntRound
     return rows
   }
   const a = metrics(before), b = metrics(after)
-  return Object.keys(a).map(key => ({ key, before: a[key], after: b[key] }))
+  return Object.keys({ ...a, ...b }).map(key => ({ key, before: a[key] ?? '0', after: b[key] ?? '0' }))
 }

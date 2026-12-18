@@ -26,6 +26,20 @@ class GameConfigTest {
     @TempDir Path directory;
 
     @Test
+    void plateauRequiresFullTablesAndValidHunting() {
+        var valid = GameConfig.forTests(ROOT).version("test-v8");
+        for (String path : List.of("/monsters/灰狼/drops/魔兽皮", "/monsters/通灵猿/drops/悟道果",
+                "/monsters/噬铁兽/minStageIndex", "/monsters/噬铁兽/periodMs", "/enhancements/4/bonusPpm",
+                "/items/悟道果/durationMs", "/methodXpPerMinutePpm")) {
+            var bad = valid.deepCopy();
+            ((ObjectNode) bad.at(path.substring(0,path.lastIndexOf('/')))).remove(path.substring(path.lastIndexOf('/') + 1));
+            assertThrows(IllegalStateException.class, () -> GameConfigValidator.check(bad), path);
+        }
+        ((com.fasterxml.jackson.databind.node.ArrayNode) valid.path("artXp")).remove(8);
+        assertThrows(IllegalStateException.class, () -> GameConfigValidator.check(valid));
+    }
+
+    @Test
     void releaseBoundaryAndLookupIsolation() throws IOException {
         copy("test-v1", 0);
         copy("next", 45_000);

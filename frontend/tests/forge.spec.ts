@@ -19,9 +19,8 @@ const preview = {
 
 beforeEach(() => { setActivePinia(createPinia()) })
 
-async function setup() {
+async function setup(inventory: Item[] = [sword, spare]) {
   const game = useGame()
-  const inventory = [sword, spare]
   game.saved = {
     inventory, availableActivities: [], attributes: {}, skills: { 炼器: { level: 3 } },
     slotEnhancements: { 武器: 1, 护甲: 0, 饰品: 0 },
@@ -90,4 +89,23 @@ it('discards the batch refund preview when the quantity changes', async () => {
   await input.setValue('3')
   expect(button('确认分解')).toBeUndefined()
   expect(act).not.toHaveBeenCalled()
+})
+
+it('preserves the batch after a rejected fruit use and shows effective study time', async () => {
+  const fruit = {
+    ...spare, itemCode: '悟道果', name: '悟道果', category: '消耗品', tier: 2,
+    stat: null, equipSlot: null, quality: null, value: 1500000,
+  }
+  const { view, act, button } = await setup([fruit])
+  const game = useGame()
+  Object.assign(game.saved!, { studyBoostMs: '900000', studyXpPerMinute: '1.5' })
+  await button('悟道果 × 3').trigger('click')
+  expect(view.text()).toContain('00:15:00')
+  await view.get('input[inputmode="numeric"]').setValue('4')
+  await view.findAll('button').find(b => b.text() === '使用')!.trigger('click')
+  expect(act).toHaveBeenCalledWith('/inventory/use', { stackId: 'b', quantity: '4' })
+  game.error = '库存不足'
+  await flushPromises()
+  expect(view.text()).toContain('库存不足')
+  expect(view.get<HTMLInputElement>('input[inputmode="numeric"]').element.value).toBe('4')
 })

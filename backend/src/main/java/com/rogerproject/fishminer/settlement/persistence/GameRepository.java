@@ -87,7 +87,12 @@ public class GameRepository {
         var a = state.activity;
         if (a == null) return payload;
         payload.set("gains", json.valueToTree(a.gains));
-        if (a.huntRound != null) payload.set("huntRound", json.valueToTree(a.huntRound));
+        if (a.huntRound != null) {
+            ObjectNode round = json.valueToTree(a.huntRound);
+            round.remove("methodCode");
+            round.remove("skillCode");
+            payload.set("huntRound", round);
+        }
         payload.set("events", json.valueToTree(a.events));
         return payload.put("enemyHp", a.enemyHp).put("nextPlayerAtMs", a.nextPlayerAtMs)
                 .put("nextEnemyAtMs", a.nextEnemyAtMs).put("respawnAtMs", a.respawnAtMs)

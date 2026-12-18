@@ -1,12 +1,20 @@
 package com.rogerproject.fishminer.settlement.domain;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 /** The same thresholds drive settlement and the progress shown by the client. */
 public final class Progression {
     private Progression() {}
 
-    static long totalArtXp() {
+    public static long artRequired(JsonNode config, int level) {
+        if (level >= 10) return 0;
+        return config.has("artXp") ? config.path("artXp").get(level - 1).asLong()
+                : requiredXp(true, false, false, level);
+    }
+
+    static long totalArtXp(JsonNode config) {
         long total = 0;
-        for (int level = 1; level < 10; level++) total += requiredXp(true, false, false, level);
+        for (int level = 1; level < 10; level++) total += artRequired(config, level);
         return total;
     }
 

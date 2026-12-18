@@ -37,6 +37,7 @@ const source = (code: string) =>
     (t) => t.targetCode === code || (code === '魔兽皮' && t.type === 'HUNTING'),
   )
 const preview = ref<Preview>()
+const hunt = computed(() => selected.value?.minStageIndex == null ? s.value.hunt : preview.value?.hunt)
 let attempt = 0
 watch(
   () => [selected.value?.targetCode, s.value.stateVersion],
@@ -75,11 +76,14 @@ async function start() {
           >
             <span>
               <InkIcon
-                v-if="item.targetCode && (type === 'GATHERING' || type === 'CRAFTING')"
+                v-if="item.targetCode && ['GATHERING', 'CRAFTING', 'HUNTING'].includes(type)"
                 :code="item.targetCode"
               />{{ item.targetCode }}
             </span>
             <small v-if="same(item, s.activity)" class="accent">进行中</small>
+            <small v-if="item.minStageIndex != null">
+              {{ item.minStageIndex === 0 ? '建角开放' : '斗师前期' }} · {{ item.unlocked ? '已解锁' : '未解锁' }}
+            </small>
             <small v-if="item.level && group"
               >Lv.{{ item.level }} · {{ item.unlocked ? '已解锁' : '未解锁' }}</small
             >
@@ -140,8 +144,8 @@ async function start() {
         <span>每轮 {{ n }} · 持有 {{ owned(s.inventory, code) }}</span>
       </div>
       <template v-if="type === 'HUNTING'">
-        <Hunting v-if="s.hunt" :snapshot="s" :hunt="s.hunt" :now="now" />
-        <Battle v-else :now="now" />
+        <Hunting v-if="hunt" :snapshot="s" :hunt="hunt" :monster="preview?.monster ?? s.monster" :now="now" />
+        <Battle v-else-if="!s.hunt" :now="now" />
       </template>
       <template v-if="preview">
         <p v-if="preview.nextReward">下一奖励 · {{ preview.nextReward }}</p>

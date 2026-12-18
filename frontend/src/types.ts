@@ -46,6 +46,7 @@ export interface Target {
   targetCode: string | null
 }
 export interface Option extends Target {
+  minStageIndex?: number
   skill: string
   level: number
   periodMs: number
@@ -55,6 +56,8 @@ export interface Option extends Target {
   unlocked: boolean
 }
 export interface HuntRound {
+  methodCode?: string
+  skillCode?: string
   periodMs: number
   costCenti: number
   rewardPpm: number
@@ -144,6 +147,8 @@ export interface Method {
   skill: Pick<Art, 'effectPpm' | 'cost' | 'cooldownMs'>
 }
 export interface Snapshot {
+  studyBoostMs?: string
+  studyXpPerMinute?: string
   insights?: Partial<Record<InsightStat, number>>
   slotEnhancements?: Record<string, number>
   hunt?: HuntRound | null
@@ -228,6 +233,9 @@ export interface ImprovementPreview extends EquipmentPreview {
   material: Material
 }
 export interface Preview extends Target {
+  monster?: Pick<Snapshot['monster'], 'name' | 'map' | 'attack' | 'drops'>
+  hunt?: HuntRound
+  methodHunts?: Record<string, HuntRound>
   available: boolean
   reason: string
   periodMs: number

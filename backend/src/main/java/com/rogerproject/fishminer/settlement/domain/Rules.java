@@ -16,7 +16,7 @@ final class Rules {
     final JsonNode c;
     final Draw draw;
 
-    private final String methodName;
+    final String methodName;
     private final JsonNode method;
     private Map<String,Long> insightTotals;
 
@@ -97,7 +97,7 @@ final class Rules {
 
     long passive(String key) { return method.path("passive").path(key).asLong(); }
 
-    // 同一版本的一个结算批次可包含大量狩猎轮次，仅在参悟圆满时失效。
+    // 同一版本的一个结算批次可包含大量狩猎轮次，在功法圆满时失效。
     Map<String,Long> insights() {
         if (!c.has("inheritance")) return Map.of();
         if (insightTotals != null) return insightTotals;
@@ -139,7 +139,10 @@ final class Rules {
 
     // 装备快照只保存品质属性。部位加成在穿戴、预览和实际结算时各按同一公式计算。
     long contribution(Stack st, int level) {
-        return st.value * (PPM + level * c.path("enhancePerLevelPpm").asLong()) / PPM;
+        if (level == 0) return st.value;
+        long bonus = c.has("enhancePerLevelPpm") ? level * c.path("enhancePerLevelPpm").asLong()
+                : c.path("enhancements").get(level - 1).path("bonusPpm").asLong();
+        return st.value * (PPM + bonus) / PPM;
     }
 
     long stat(String key) { return stat(key, null, null, 0); }
@@ -215,6 +218,9 @@ final class Rules {
     boolean periodic(Target t) { return "GATHERING".equals(t.type) || "CRAFTING".equals(t.type); }
 
     boolean unlocked(Target t) {
+        if ("HUNTING".equals(t.type)) {
+            return s.stageIndex >= c.path("monsters").path(t.targetCode).path("minStageIndex").asInt();
+        }
         if (!periodic(t)) return true;
         var def = recipe(t);
         return s.skills.getOrDefault(def.path("skill").asText(), new Progress()).level >= def.path("level").asInt()
@@ -232,6 +238,7 @@ final class Rules {
     String reason(Target t) {
         if (!valid(t)) return "目标已下架";
         if ("HUNTING".equals(t.type) && roundHunt()) {
+            if (!unlocked(t)) return "需达到斗师前期";
             var hunt = new Hunting(this);
             var round = same(t) ? s.activity.huntRound : hunt.plan(t.targetCode);
             if (!hunt.available(round)) return "缺药停战：回血丹";
@@ -346,7 +353,21 @@ final class Rules {
         seg.total.put(key, s.activity.gains.merge(key, amount, Fraction::add));
     }
 
-    Fraction studyRate() { return new Fraction(100 + talent("悟性"), 6_000_000); }
+    Fraction studyRate() {
+        var base = new Fraction(100 + talent("悟性"), 6_000_000);
+        return boosted() ? base.mul(item("悟道果").path("value").asLong()).div(PPM) : base;
+    }
+
+    private boolean boosted() {
+        return c.has("artXp") && s.studyBoostMs.num().signum() > 0;
+    }
+
+    Fraction artExperience(Progress p, Fraction xp) {
+        if (p.level >= 10) return Fraction.ZERO;
+        var overflow = advanceLevel(p, xp, level -> Progression.artRequired(c, level));
+        if (p.level == 10) insightTotals = null;
+        return xp.sub(overflow);
+    }
 
     long nextTime(long end) {
         Activity a = s.activity;
@@ -362,7 +383,8 @@ final class Rules {
                     .mul(60_000).div(basePerMinute());
             case "STUDY" -> {
                 var p = s.arts.get(a.targetCode);
-                delay = new Fraction(Progression.requiredXp(true, false, false, p.level)).sub(p.xp).div(studyRate());
+                delay = new Fraction(Progression.artRequired(c, p.level)).sub(p.xp).div(studyRate());
+                if (boosted() && delay.compareTo(s.studyBoostMs) > 0) delay = s.studyBoostMs;
             }
             default -> delay = Fraction.ONE.sub(a.progress).mul(new Production(this, a).period());
         }
@@ -404,11 +426,14 @@ final class Rules {
                 remaining = potential.sub(accepted).div(normal);
             } else if (a.type.equals("STUDY")) {
                 var p = s.arts.get(a.targetCode);
-                Fraction xp = remaining.mul(studyRate());
-                Fraction overflow = level(p, xp, true, false, false);
-                if (p.level == 10) insightTotals = null;
-                gain(a.targetCode + "经验", xp.sub(overflow));
-                remaining = overflow.div(studyRate());
+                // 尾毫秒可能同时跨过果效耗尽和圆满，只扣实际参悟的分数时间。
+                var rate = studyRate();
+                var span = boosted() && remaining.compareTo(s.studyBoostMs) > 0 ? s.studyBoostMs : remaining;
+                var earned = artExperience(p, span.mul(rate));
+                var used = earned.div(rate);
+                if (boosted()) s.studyBoostMs = s.studyBoostMs.sub(used);
+                gain(a.targetCode + "经验", earned);
+                remaining = remaining.sub(used);
             } else {
                 var production = new Production(this, a);
                 Fraction duration = production.period();
@@ -458,9 +483,13 @@ final class Rules {
     }
 
     static Fraction level(Progress p, Fraction amount, boolean art, boolean gathering, boolean mastery) {
+        return advanceLevel(p, amount, level -> Progression.requiredXp(art, gathering, mastery, level));
+    }
+
+    private static Fraction advanceLevel(Progress p, Fraction amount, java.util.function.IntToLongFunction threshold) {
         p.xp = p.xp.add(amount);
         while (true) {
-            long n = Progression.requiredXp(art, gathering, mastery, p.level);
+            long n = threshold.applyAsLong(p.level);
             if (n == 0) {
                 Fraction overflow = p.xp;
                 p.xp = Fraction.ZERO;

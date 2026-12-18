@@ -2,10 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useGame } from '../store'
-import { label, percent } from '../format'
+import { label, percent, duration } from '../format'
 import { huntComparison } from '../hunting'
 import { link } from '../navigation'
-import type { Art, Method, Attributes } from '../types'
+import type { Art, Method, Attributes, Preview } from '../types'
 import GamePanel from './GamePanel.vue'
 import GameButton from './GameButton.vue'
 import ProgressBar from './ProgressBar.vue'
@@ -70,12 +70,34 @@ function attributeRows(a: Attributes, art: Method['skill']) {
     斗技倍率: percent(art.effectPpm), 斗气消耗: art.cost, 冷却: art.cooldownMs / 1000 + ' 秒',
   }
 }
+const huntTargets = computed(() => (s.value.availableActivities ?? []).filter(t => t.type === 'HUNTING' && t.minStageIndex != null))
+const huntTarget = ref('')
+watch([() => route.query.hunt, () => huntTargets.value.length], () => {
+  const targets = huntTargets.value
+  huntTarget.value = targets.find(t => t.targetCode === route.query.hunt)?.targetCode
+    ?? targets.find(t => t.targetCode === s.value.activity?.targetCode)?.targetCode
+    ?? targets[0]?.targetCode ?? ''
+}, { immediate: true })
+const comparisonPreview = ref<Preview>()
+watch([huntTarget, choice, () => s.value.stateVersion], async ([code, current], _, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
+  if (!code || current?.action !== 'equip') {
+    comparisonPreview.value = undefined
+    return
+  }
+  if (comparisonPreview.value?.targetCode !== code) comparisonPreview.value = undefined
+  const result = await game.query<Preview>('/activities/preview', { type: 'HUNTING', targetCode: code })
+  if (!stale) comparisonPreview.value = result
+})
 const comparison = computed(() => {
   const method = selected.value
   if (!method?.after) return []
   const before = attributeRows(s.value.attributes, skill.value)
   const after = attributeRows(method.after, method.skill)
-  const estimates = method.hunt && s.value.hunt ? huntComparison(s.value, s.value.hunt, method.hunt) : []
+  const plan = huntTarget.value ? comparisonPreview.value?.hunt : s.value.hunt
+  const next = huntTarget.value ? comparisonPreview.value?.methodHunts?.[choice.value!.name] : method.hunt
+  const estimates = plan && next ? huntComparison(s.value, plan, next, huntTarget.value) : []
   const changes = (Object.keys(before) as (keyof typeof before)[])
     .filter(key => before[key] !== after[key])
     .map(key => ({ key, before: before[key], after: after[key] }))
@@ -119,6 +141,10 @@ async function confirm() {
       <strong>主修 · {{ s.equippedMethod }} Lv.{{ s.arts[s.equippedMethod].level }}</strong>
       <span>已学功法 {{ count }} / {{ Object.keys(catalog).length }}</span>
     </div>
+    <p v-if="s.studyBoostMs != null">
+      参悟 {{ s.studyXpPerMinute }} 经验 / 分钟 · 悟道果剩余 {{ duration(Number(s.studyBoostMs)) }}，仅参悟时消耗。
+      <span v-if="s.activity?.huntRound?.methodCode">本轮实战经验归 {{ s.activity.huntRound.methodCode }}、{{ s.activity.huntRound.skillCode }}。</span>
+    </p>
     <p v-if="tab !== '功法阁'">
       参悟占用挂机位置，只提升所选目标熟练度。
       <template v-if="s.activity">切换后放弃未完成轮次，已入账收益保留。</template>
@@ -208,6 +234,7 @@ async function confirm() {
     </template>
     <Modal v-if="choice && selected" :title="(choice.action === 'learn' ? '学习' : '主修') + choice.name"
       @close="choice = undefined">
+      <p v-if="s.studyBoostMs != null">参悟 {{ s.studyXpPerMinute }} 经验 / 分钟 · 果效 {{ duration(Number(s.studyBoostMs)) }}</p>
       <template v-if="choice.action === 'learn'">
         <template v-if="selected.inheritance">
           <p class="inheritance">{{ inheritanceText(selected) }}</p>
@@ -218,10 +245,22 @@ async function confirm() {
       </template>
       <template v-else>
         <p>{{ s.equippedMethod }} → {{ choice.name }}</p>
+        <template v-if="huntTarget">
+          <p>Lv.{{ s.arts[choice.name].level }} · {{ s.arts[choice.name].requiredXp === '0' ? '已圆满' : s.arts[choice.name].xp + ' / ' + s.arts[choice.name].requiredXp }}</p>
+          <label>狩猎对比
+            <select v-model="huntTarget">
+              <option v-for="t in huntTargets" :key="t.targetCode!" :value="t.targetCode">
+                {{ t.targetCode }}{{ t.unlocked ? '' : '（未解锁）' }}
+              </option>
+            </select>
+          </label>
+          <p v-if="!comparisonPreview">等待目标预览…</p>
+          <p v-else-if="!comparisonPreview.available">{{ comparisonPreview.reason }}</p>
+        </template>
         <div v-for="row in comparison" :key="row.key" class="split">
           <span>{{ row.key }}</span><b>{{ row.before }} → {{ row.after }}</b>
         </div>
-        <p v-if="s.activity?.huntRound" class="accent">本轮参数已固定，下一轮使用新主修。续航已计入当前轮。</p>
+        <p v-if="s.activity?.huntRound" class="accent">本轮参数已固定，下一轮使用新主修。<template v-if="!huntTarget || huntTarget === s.activity.targetCode">续航已计入当前轮。</template></p>
         <p>原被动 · {{ catalog[s.equippedMethod].passive }}</p>
         <p>新被动 · {{ selected.passive }}</p>
         <p>换功不恢复生命或斗气，超出新上限的部分会扣除。</p>

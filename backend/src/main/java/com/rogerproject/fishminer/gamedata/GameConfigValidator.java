@@ -80,8 +80,12 @@ final class GameConfigValidator {
         recipes.fieldNames().forEachRemaining(name -> require(reachable.contains(name), "配方不可达 " + name));
     }
 
+    private static boolean plateau(JsonNode root) {
+        return "test-v8".equals(root.path("version").asText());
+    }
+
     private static boolean hasMasterRealm(JsonNode root) {
-        return Set.of("test-v6", "test-v7").contains(root.path("version").asText());
+        return Set.of("test-v6", "test-v7", "test-v8").contains(root.path("version").asText());
     }
 
     private static void checkTarget(JsonNode targets, String name, String pill, Set<String> materials,
@@ -210,7 +214,15 @@ final class GameConfigValidator {
 
     private static void checkMethods(JsonNode root, JsonNode arts) {
         require(arts.size() == 14, "功法及斗技数量");
-        if ("test-v7".equals(root.path("version").asText())) checkInheritance(root, arts);
+        if (plateau(root)) {
+            var curve = root.path("artXp");
+            require(curve.isArray() && curve.size() == 9, "功法门槛");
+            for (var threshold : curve) {
+                require(threshold.isIntegralNumber() && threshold.canConvertToInt() && threshold.asInt() > 0, "功法经验");
+            }
+            positive(root, "methodXpPerMinutePpm", "skillXpPerMinutePpm");
+        }
+        if (plateau(root) || "test-v7".equals(root.path("version").asText())) checkInheritance(root, arts);
         else require(!root.has("inheritance"), "历史配置不支持传承");
         var skill = arts.path("碎石掌");
         for (var entry : arts.properties()) {
@@ -286,12 +298,15 @@ final class GameConfigValidator {
             long increase = qualities.get(i + 1).path("essence").asLong() - q.path("essence").asLong();
             require(increase > 0 && q.path("promoteCost").asLong() > increase, "升品与分解差额");
         }
-        range(root, "enhancePerLevelPpm", 1, ONE);
+        if (plateau(root)) require(!root.has("enhancePerLevelPpm"), "新版仅按强化等级查表");
+        else range(root, "enhancePerLevelPpm", 1, ONE);
+        int bonus = 0;
         var steps = root.path("enhancements");
         require(steps.isArray() && steps.size() == 5, "强化上限");
         int level = 0;
         for (var step : steps) {
             positive(step, "cost");
+            if (plateau(root)) bonus = range(step, "bonusPpm", bonus + 1, ONE);
             level = range(step, "forgeLevel", level + 1, 100);
         }
     }
@@ -327,6 +342,13 @@ final class GameConfigValidator {
                 default -> throw new IllegalStateException("未知物品分类 " + entry.getKey());
             }
         }
+        if (plateau(root)) {
+            var fruit = object(items, "悟道果");
+            require("消耗品".equals(fruit.path("category").asText()), "悟道果分类");
+            range(fruit, "tier", 2, 2);
+            positive(fruit, "durationMs");
+            range(fruit, "value", ONE + 1, Integer.MAX_VALUE);
+        }
         positive(items.path("凝神丹"), "durationMs");
         for (String pill : List.of("凝神丹", "聚气散")) {
             probabilities(items.path(pill), "value");
@@ -341,15 +363,30 @@ final class GameConfigValidator {
         positive(combat, "cooldownMs");
         var monsters = object(root, "monsters");
         require(monsters.has("灰狼"), "首战目标");
-        for (var monster : monsters) {
+        if (plateau(root)) {
+            require(monsters.size() == 3 && monsters.has("通灵猿") && monsters.has("噬铁兽"), "魔兽山脉");
+        }
+        for (var entry : monsters.properties()) {
+            var monster = entry.getValue();
+            boolean wolf = "灰狼".equals(entry.getKey());
+            if (plateau(root)) {
+                int min = wolf ? 0 : 6;
+                range(monster, "minStageIndex", min, min);
+                require("魔兽山脉".equals(monster.path("map").asText()), "魔兽地图");
+                if ("通灵猿".equals(entry.getKey())) positive(monster.path("drops"), "悟道果");
+                else require(!monster.path("drops").has("悟道果"), "悟道果来源");
+            }
             if (roundHunt(root)) {
                 positive(monster, "periodMs", "referenceAttack", "referenceHp", "minSupply");
                 range(monster, "minPeriodMs", 1, monster.path("periodMs").asInt());
-                require(monster.path("drops").path("魔兽皮").asInt() == ONE, "基础魔兽皮");
+                if (!plateau(root) || wolf) require(monster.path("drops").path("魔兽皮").asInt() == ONE, "基础魔兽皮");
             }
-            positive(monster, "hp", "attack", "defense", "attackIntervalMs", "respawnMs", "cultivation");
-            range(monster, "qi", 0, Integer.MAX_VALUE);
-            probabilities(monster, "critChancePpm", "dodgePpm");
+            positive(monster, "attack", "cultivation");
+            if (!plateau(root)) {
+                positive(monster, "hp", "defense", "attackIntervalMs", "respawnMs");
+                range(monster, "qi", 0, Integer.MAX_VALUE);
+                probabilities(monster, "critChancePpm", "dodgePpm");
+            }
             var drops = object(monster, "drops");
             for (var drop : drops.properties()) {
                 require(items.has(drop.getKey()), "掉落引用 " + drop.getKey());

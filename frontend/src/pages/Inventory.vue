@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useGame } from '../store'
-import { owned } from '../format'
+import { duration, owned } from '../format'
 import type { Inventory, EquipmentPreview, ImprovementPreview, Item, Attributes } from '../types'
 import ProgressBar from '../components/ProgressBar.vue'
 import Modal from '../components/Modal.vue'
@@ -110,6 +110,7 @@ function filterItems(value: string) {
 </script>
 <template>
   <GamePanel title="背包与装备">
+    <p v-if="game.saved?.studyBoostMs != null">参悟 {{ game.saved.studyXpPerMinute }} 经验 / 分钟 · 悟道果剩余 {{ duration(Number(game.saved.studyBoostMs)) }}</p>
     <section v-if="slots" class="training">
       <div class="split">
         <h3>装备培养</h3>
@@ -158,7 +159,7 @@ function filterItems(value: string) {
   </GamePanel>
   <Modal v-if="item" :title="item.name" @close="open()">
     <ItemTooltip :item="item" />
-    <label v-if="!item.slot && (item.category === '装备' || ['聚灵丹', '凝神丹'].includes(item.itemCode))"
+    <label v-if="!item.slot && (item.category === '装备' || ['聚灵丹', '凝神丹', '悟道果'].includes(item.itemCode))"
       >{{ item.category === '装备' ? '分解数量' : '数量' }}<input inputmode="numeric" pattern="[1-9][0-9]*" v-model="quantity"
     /></label>
     <p v-if="game.error" role="alert">{{ game.error }}</p>

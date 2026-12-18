@@ -88,6 +88,7 @@ class GamePersistenceIntegrationTest {
             assertTrue(engine.advance(second, config.releases().lastKey()));
             second.slotEnhancements.put("武器", 3);
             second.wolfKills = 20;
+            second.studyBoostMs = new Fraction(11, 3);
             second.power = new Fraction(123, 7);
             second.toxicity = new Fraction(55, 4);
             second.arts.put("赤炎诀", new GameState.Progress());
@@ -99,6 +100,7 @@ class GamePersistenceIntegrationTest {
             assertTrue(repository.find(player, true).slotEnhancements.isEmpty());
             assertEquals(0, repository.find(player, true).wolfKills);
             assertEquals(Fraction.ZERO, repository.find(player, true).power);
+            assertEquals(Fraction.ZERO, repository.find(player, true).studyBoostMs);
             assertEquals(Fraction.ZERO, repository.find(player, true).toxicity);
             assertFalse(repository.find(player, true).arts.containsKey("赤炎诀"));
             assertTrue(engine.insights(repository.find(player, true)).isEmpty());
@@ -273,11 +275,12 @@ class GamePersistenceIntegrationTest {
         });
     }
 
-    @Test
-    void concurrentPillAndRollbackPreserveOneDose() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"聚灵丹", "悟道果"})
+    void concurrentPillAndRollbackPreserveOneDose(String item) throws Exception {
         long now = config.releases().lastKey();
         var pill = new GameState.Stack();
-        pill.itemCode = "聚灵丹";
+        pill.itemCode = item;
         pill.quantity = 1;
         UUID owner = transactions.execute(tx -> {
             UUID id = player();
@@ -294,7 +297,9 @@ class GamePersistenceIntegrationTest {
             engine.execute(state, "inventory/use", input);
             state.stateVersion++;
             repository.save(state);
-            assertEquals(new Fraction(500), repository.find(owner,true).power);
+            var loaded = repository.find(owner,true);
+            if (item.equals("悟道果")) assertEquals(new Fraction(900000), loaded.studyBoostMs);
+            else assertEquals(new Fraction(500), loaded.power);
             tx.setRollbackOnly();
         });
         var barrier = new CyclicBarrier(2);
@@ -321,9 +326,71 @@ class GamePersistenceIntegrationTest {
         }
         transactions.executeWithoutResult(tx -> {
             var state = repository.find(owner,true);
+            assertFalse(state.inventory.stream().anyMatch(i -> item.equals(i.itemCode)));
+            if (item.equals("悟道果")) {
+                assertEquals(new Fraction(900000), state.studyBoostMs);
+                assertEquals(Fraction.ZERO, state.toxicity);
+                return;
+            }
             assertEquals(new Fraction(500).sub(new Fraction(25,60000)), state.power);
             assertEquals(new Fraction(15).sub(new Fraction(1,60000)), state.toxicity);
-            assertFalse(state.inventory.stream().anyMatch(i -> "聚灵丹".equals(i.itemCode)));
+        });
+    }
+
+    @Test
+    void oldRoundAcrossReleaseRestartsWithSeparateColumnsAndCreditsMidnightOnce() {
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            UUID owner = player();
+            long cut = config.releases().lastKey();
+            var state = create(owner, world);
+            assertTrue(engine.advance(state, cut - 10000));
+            state.supplyCenti = 5000;
+            var hunt = json.createObjectNode().put("type","HUNTING").put("targetCode","灰狼");
+            engine.execute(state, "activities/start", hunt);
+            assertTrue(engine.advance(state, cut));
+            state.stateVersion++;
+            repository.save(state);
+            var old = repository.find(owner, true);
+            assertEquals(new Fraction(1,2), old.activity.progress);
+            assertNull(old.activity.huntRound.methodCode());
+            assertTrue(engine.advance(old, cut + 10000));
+            assertEquals(Fraction.ZERO, old.arts.get("纳气诀").xp);
+            engine.execute(old, "activities/stop", json.createObjectNode()
+                    .put("activityId", old.activity.activityId.toString()));
+            old.stateVersion++;
+            repository.save(old);
+
+            long midnight = cut + 7 * 3600000;
+            assertTrue(engine.advance(old, midnight - 20000));
+            old.arts.put("赤炎诀", new GameState.Progress());
+            engine.execute(old, "activities/start", hunt);
+            assertTrue(engine.advance(old, midnight - 10000));
+            engine.execute(old, "arts/equip", json.createObjectNode().put("targetCode","赤炎诀"));
+            old.stateVersion++;
+            repository.save(old);
+            assertEquals("纳气诀", db.queryForObject("""
+                    SELECT hunt_method_code FROM activity_state WHERE character_id=?
+                    AND (payload->'huntRound'->'methodCode') IS NULL
+                    AND (payload->'huntRound'->'skillCode') IS NULL
+                    """, String.class, old.characterId));
+            var resumed = repository.find(owner,true);
+            assertEquals("赤炎诀", resumed.equippedMethod);
+            assertTrue(engine.advance(resumed, midnight));
+            resumed.offlineFromMs = midnight - 10000;
+            resumed.offlineToMs = midnight;
+            resumed.stateVersion++;
+            repository.save(resumed);
+            var saved = repository.find(owner,true);
+            assertEquals(new Fraction(1,20), saved.arts.get("纳气诀").xp);
+            assertEquals(Fraction.ZERO, saved.arts.get("赤炎诀").xp);
+            assertEquals("赤炎诀", saved.activity.huntRound.methodCode());
+            for (String scope : List.of("today","current","offline")) {
+                var totals = json.valueToTree(repository.report(saved, scope)).path("totals");
+                assertEquals("0.05", totals.path("实战经验-纳气诀").asText());
+                assertEquals("0.033333", totals.path("实战经验-碎石掌").asText());
+                assertEquals("1", totals.path("击败灰狼").asText());
+            }
         });
     }
 
@@ -349,6 +416,8 @@ class GamePersistenceIntegrationTest {
             barrier.await(10, TimeUnit.SECONDS);
             transactions.executeWithoutResult(tx -> {
                 var state = repository.find(owner,true);
+                assertEquals("纳气诀", state.activity.huntRound.methodCode());
+                assertEquals("碎石掌", state.activity.huntRound.skillCode());
                 assertEquals(665, state.activity.huntRound.costCenti());
                 assertTrue(engine.advance(state, cut + 20000));
                 state.stateVersion++;
@@ -362,7 +431,9 @@ class GamePersistenceIntegrationTest {
         transactions.executeWithoutResult(tx -> {
             var state = repository.find(owner,true);
             assertEquals(1, state.wolfKills);
+            assertEquals(new Fraction(1,20), state.arts.get("纳气诀").xp);
             assertEquals(9335, state.supplyCenti);
+            state.studyBoostMs = new Fraction(54321, 7);
             assertFalse(state.inventory.stream().anyMatch(i -> "回血丹".equals(i.itemCode)));
             engine.execute(state,"activities/stop",json.createObjectNode().put("activityId",state.activity.activityId.toString()));
             state.stateVersion++;
@@ -370,17 +441,20 @@ class GamePersistenceIntegrationTest {
             var idle = repository.find(owner,true);
             assertNull(idle.activity);
             assertEquals(9335, idle.supplyCenti);
+            assertEquals(new Fraction(54321, 7), idle.studyBoostMs);
         });
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"赤炎诀", "烈焰诀"})
-    void concurrentMethodLearningAndSlotRollback(String method) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"赤炎诀,test-v8,0", "烈焰诀,test-v7,25", "烈焰诀,test-v8,37"})
+    void concurrentMethodLearningAndSlotRollback(String method, String version, int twiceXp) throws Exception {
         boolean inherit = method.equals("烈焰诀");
         UUID id = transactions.execute(tx -> {
             UUID player = player();
             var state = create(player, world);
-            assertTrue(engine.advance(state, config.releases().lastKey()));
+            long start = config.releases().entrySet().stream().filter(e -> version.equals(e.getValue().path("version").asText()))
+                    .findFirst().orElseThrow().getKey();
+            assertTrue(engine.advance(state, start));
             state.stageIndex = inherit ? 3 : 1;
             if (inherit) {
                 var pre = new GameState.Progress();
@@ -437,7 +511,7 @@ class GamePersistenceIntegrationTest {
             assertEquals(15, state.inventory.stream().filter(i -> i.itemCode.equals("魔兽皮")).findFirst().orElseThrow().quantity);
             assertEquals(method, state.equippedMethod);
             assertEquals(inherit ? 2 : 1, state.arts.get(method).level);
-            assertEquals(inherit ? new Fraction(25, 2) : Fraction.ZERO, state.arts.get(method).xp);
+            assertEquals(new Fraction(twiceXp, 2), state.arts.get(method).xp);
             assertFalse(state.inventory.stream().anyMatch(i -> i.itemCode.equals("一阶魔核")));
             engine.execute(state, "arts/equip", json.createObjectNode().put("targetCode","纳气诀"));
             state.stateVersion++;

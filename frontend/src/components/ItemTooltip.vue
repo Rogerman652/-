@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useGame } from '../store'
 import type { Item } from '../types'
 import { link } from '../navigation'
-import { percent } from '../format'
+import { duration, percent } from '../format'
 import InkIcon from './InkIcon.vue'
 const stats: Record<string, string> = {
   attack: '攻击力',
@@ -17,6 +17,7 @@ const growth = computed(() => s.value.attributes.growth)
 const source = computed(() =>
   s.value.availableActivities.find(
     (t) =>
+      (t.targetCode === '通灵猿' && props.item.itemCode === '悟道果') ||
       t.targetCode === props.item.itemCode ||
       t.rareItem === props.item.itemCode ||
       (t.type === 'HUNTING' && props.item.itemCode in s.value.monster.drops),
@@ -61,6 +62,10 @@ const purposes = computed(() => s.value.availableActivities.filter((t) => t.inpu
       服前丹毒超过 {{ growth.toxicityLimit }} 或药力容量不足时整批不扣。
     </template>
     <template v-else>获得 {{ item.value }} 点基础修为，境界提高后收益衰减。若会溢出，整批不会使用。</template>
+  </p>
+  <p v-if="item.itemCode === '悟道果'">
+    每颗增加 15 分钟有效参悟时间，速度为平时的 {{ item.value / 1e6 }} 倍。只累加时间，狩猎时暂停。
+    当前 {{ s.studyXpPerMinute }} 经验 / 分钟，剩余 {{ duration(Number(s.studyBoostMs)) }}。
   </p>
   <p v-if="item.itemCode === '凝神丹'">修炼效率提高 {{ percent(item.value) }}，重复使用延长持续时间。</p>
   <p v-if="['聚气散', '筑基丹'].includes(item.itemCode)">突破成功率增加 {{ item.value / 10000 }} 个百分点，突破时选用。</p>

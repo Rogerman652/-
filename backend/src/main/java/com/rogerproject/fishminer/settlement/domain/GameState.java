@@ -14,6 +14,7 @@ public final class GameState {
     public long hp, qi;
     public int stageIndex, failures;
     public Fraction cultivation = Fraction.ZERO, reserve = Fraction.ZERO;
+    public Fraction studyBoostMs = Fraction.ZERO;
     public Fraction power = Fraction.ZERO, toxicity = Fraction.ZERO;
     public Map<String,Integer> talents = new LinkedHashMap<>();
     public Map<String,Integer> slotEnhancements = new TreeMap<>();
@@ -61,8 +62,9 @@ public final class GameState {
         public List<Event> events = new ArrayList<>();
     }
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record HuntRound(long periodMs, long costCenti, long rewardPpm,
-                            Map<String,Long> drops, long extraHidePpm) {}
+                            Map<String,Long> drops, long extraHidePpm, String methodCode, String skillCode) {}
 
     public record Event(long seq, long atMs, String type, String message, long amount) {}
 

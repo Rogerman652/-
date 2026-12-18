@@ -44,6 +44,10 @@ final class GameView {
             "combatSettings", fields("hpThresholdPct", state.hpThresholdPct, "qiThresholdPct", state.qiThresholdPct,
                 "stopOnMissing", state.stopOnMissing, "skillReadyAtMs", deadline(state.skillReadyAtMs),
                 "medicineReadyAtMs", deadline(state.potionReadyAtMs)));
+        if (config.has("artXp")) {
+            result.put("studyBoostMs", state.studyBoostMs.decimal());
+            result.put("studyXpPerMinute", engine.studyXpPerMinute(state));
+        }
         if (config.has("enhancements")) result.put("slotEnhancements", Map.copyOf(state.slotEnhancements));
         if (config.has("inheritance")) result.put("insights", engine.insights(state));
         return result;
@@ -64,7 +68,8 @@ final class GameView {
         var a = state.activity;
         if (a == null) return null;
         var target = JsonNodeFactory.instance.objectNode().put("type", a.type).put("targetCode", a.targetCode);
-        var preview = engine.execute(state, "activities/preview", target);
+        var period = a.huntRound != null ? a.huntRound.periodMs()
+                : engine.execute(state, "activities/preview", target).getOrDefault("periodMs", 0);
         var combat = "HUNTING".equals(a.type)
             ? fields("enemyHp", a.enemyHp, "enemyQi", 0, "playerNextAtMs", a.nextPlayerAtMs,
                 "enemyNextAtMs", a.nextEnemyAtMs, "respawnAtMs", deadline(a.respawnAtMs),
@@ -72,7 +77,7 @@ final class GameView {
             : null;
         return fields("activityId", a.activityId, "type", a.type, "targetCode", a.targetCode,
             "startedAtMs", a.startedAtMs, "progressPpm", a.progress.mul(1_000_000).floor(),
-            "periodMs", preview.getOrDefault("periodMs", 0), "roundNo", Long.toString(a.roundNo),
+            "periodMs", period, "roundNo", Long.toString(a.roundNo),
             "gains", gains(a.gains), "combat", combat, "huntRound", a.huntRound);
     }
 
@@ -93,17 +98,24 @@ final class GameView {
         String skill = definition.path("skill").asText("");
         int level = definition.path("level").asInt(1);
         boolean unlocked = skill.isEmpty() || state.skills.getOrDefault(skill, new GameState.Progress()).level >= level;
-        return fields("type", type, "targetCode", key, "skill", skill, "level", level,
+        var option = fields("type", type, "targetCode", key, "skill", skill, "level", level,
             "periodMs", definition.path("periodMs").asLong(), "quantity", definition.path("quantity").asInt(),
             "inputs", definition.has("inputs") ? definition.get("inputs") : Map.of(),
             "rareItem", definition.path("rareItem").textValue(), "unlocked", unlocked);
+        if (definition.has("minStageIndex")) {
+            int min = definition.path("minStageIndex").asInt();
+            option.put("minStageIndex", min);
+            option.put("unlocked", state.stageIndex >= min);
+        }
+        return option;
     }
 
     private Map<String,Object> levels(Map<String,GameState.Progress> source, boolean art, boolean mastery) {
         var result = new LinkedHashMap<String,Object>();
         source.forEach((name, p) -> {
             boolean gather = mastery ? config.path("gathering").has(name) : name.equals("采药") || name.equals("挖矿");
-            long required = Progression.requiredXp(art, gather, mastery, p.level);
+            long required = art ? Progression.artRequired(config, p.level)
+                    : Progression.requiredXp(false, gather, mastery, p.level);
             var row = fields("level", p.level, "xp", p.xp.decimal(), "requiredXp", Long.toString(required));
             if (art) {
                 var def = config.path("arts").get(name);

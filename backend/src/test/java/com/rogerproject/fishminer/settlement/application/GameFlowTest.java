@@ -175,8 +175,11 @@ class GameFlowTest {
         assertEquals(learned.at("/snapshot/methodCatalog/铁壁诀/after"), equipped.at("/snapshot/attributes"));
     }
 
-    @Test void learningUsesSettledLevelAndDoesNotReapplyInheritanceOnReplay() throws Exception {
-        now = CONFIG.releases().lastKey();
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"test-v7,22.5,15", "test-v8,28.5,27"})
+    void learningUsesSettledLevelAndDoesNotReapplyInheritanceOnReplay(String version, String gift, String xp) throws Exception {
+        now = CONFIG.releases().entrySet().stream().filter(e -> version.equals(e.getValue().path("version").asText()))
+                .findFirst().orElseThrow().getKey();
         sync();
         state.stageIndex = 3;
         state.arts.get("纳气诀").level = 10;
@@ -192,17 +195,41 @@ class GameFlowTest {
         var before = action("activities/start", Map.of("type","STUDY","targetCode","赤炎诀")).path("snapshot");
         assertEquals(10000, before.at("/insights/cultivation").asInt());
         assertTrue(before.at("/methodCatalog/纳气诀/insight/active").asBoolean());
-        assertEquals("22.5", before.at("/methodCatalog/烈焰诀/inheritance/totalXp").textValue());
+        assertEquals(gift, before.at("/methodCatalog/烈焰诀/inheritance/totalXp").textValue());
         now += 40 * 60_000;
         var key = UUID.randomUUID();
         var target = Map.of("targetCode","烈焰诀");
         var result = call("arts/learn", target, key, 200).path("data");
         assertEquals(3, result.at("/snapshot/arts/烈焰诀/level").asInt());
-        assertEquals("15", result.at("/snapshot/arts/烈焰诀/xp").textValue());
+        assertEquals(xp, result.at("/snapshot/arts/烈焰诀/xp").textValue());
         assertTrue(result.at("/snapshot/methodCatalog/烈焰诀/inheritance").isMissingNode());
         assertEquals(result, call("arts/learn", target, key, 200).path("data"));
         call("arts/learn", target, UUID.randomUUID(), 422);
-        assertEquals("15", sync().at("/snapshot/arts/烈焰诀/xp").textValue());
+        assertEquals(xp, sync().at("/snapshot/arts/烈焰诀/xp").textValue());
+    }
+
+    @Test void useFruitAndPreviewAreIdempotentAndDoNotLeakSeeds() throws Exception {
+        now = CONFIG.releases().lastKey();
+        sync();
+        var fruit = new GameState.Stack();
+        fruit.itemCode = "悟道果";
+        fruit.quantity = 2;
+        state.inventory.add(fruit);
+        var key = UUID.randomUUID();
+        var args = Map.of("stackId", fruit.stackId, "quantity", "2");
+        var receipt = call("inventory/use", args, key, 200).path("data");
+        assertEquals("1800000", receipt.at("/snapshot/studyBoostMs").textValue());
+        assertEquals("1.5", receipt.at("/snapshot/studyXpPerMinute").textValue());
+        assertEquals(receipt, call("inventory/use", args, key, 200).path("data"));
+        var response = mvc.perform(get("/api/activities/preview").param("type", "HUNTING")
+                .param("targetCode", "通灵猿")).andExpect(status().isOk()).andReturn().getResponse();
+        var preview = JSON.readTree(response.getContentAsByteArray()).path("data");
+        assertFalse(preview.path("available").asBoolean());
+        assertEquals("通灵猿", preview.at("/monster/name").asText());
+        assertEquals(60000, preview.at("/hunt/drops/悟道果").asInt());
+        assertEquals(preview.path("hunt"), preview.at("/methodHunts/纳气诀"));
+        assertFalse(preview.toString().contains("seed"));
+        assertNull(state.activity);
     }
 
     private long herbs() {

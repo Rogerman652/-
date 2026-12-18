@@ -64,7 +64,7 @@ public class GameController {
     }
 
     @GetMapping("/activities/preview")
-    @Operation(summary = "按当前快照预览活动", description = "传 type 和 targetCode，修炼可省略目标。")
+    @Operation(summary = "按当前快照预览活动", description = "传 type 和 targetCode，修炼可省略目标。test-v8 狩猎返回对应 monster、hunt 和 methodHunts。")
     public ResponseEntity<ApiResponse> preview(@RequestParam MultiValueMap<String,String> params) {
         ObjectNode args = queryArgs(params);
         if (!args.has("targetCode")) args.putNull("targetCode");
@@ -122,7 +122,7 @@ public class GameController {
     }
 
     @PostMapping("/inventory/use")
-    @Operation(summary = "使用物品")
+    @Operation(summary = "使用物品", description = "传 stackId、正整数字符串 quantity。悟道果累加有效参悟时长。")
     public ResponseEntity<ApiResponse> use(@RequestBody JsonNode body,
                                            @RequestHeader(value=KEY, required=false) String key) {
         return changeStack("inventory/use", body, key);

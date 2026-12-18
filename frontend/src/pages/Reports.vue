@@ -44,6 +44,9 @@ watch(() => game.saved?.stateVersion, refresh)
     <p>仅显示已入账数据，时间按上海时区。各视图可能重叠，请勿相加。</p>
     <template v-if="report">
       <p>{{ time(report.fromMs) }} 至 {{ time(report.toMs) }}</p>
+      <p v-if="Object.keys(report.totals).some(key => key.startsWith('实战经验-'))">
+        实战经验按完成轮次统计，仅计入开轮功法和斗技实际获得的经验。
+      </p>
       <GainList :gains="report.totals" />
       <details v-for="(segment, index) in report.segments" :key="index">
         <summary>{{ label(segment) }} · {{ segment.stopReason || '进行中' }}</summary>

@@ -44,9 +44,9 @@ final class Methods {
     }
 
     private record Inheritance(int ratioPpm, Fraction totalXp, GameState.Progress start) {
-        Map<String,Object> preview() {
+        Map<String,Object> preview(JsonNode config) {
             return Map.of("ratioPpm", ratioPpm, "totalXp", totalXp.decimal(), "level", start.level,
-                    "xp", start.xp.decimal(), "requiredXp", Long.toString(Progression.requiredXp(true, false, false, start.level)));
+                    "xp", start.xp.decimal(), "requiredXp", Long.toString(Progression.artRequired(config, start.level)));
         }
     }
 
@@ -58,9 +58,9 @@ final class Methods {
         for (var tier : r.c.path("inheritance")) {
             if (req.ownedLevel() >= tier.path("level").asInt()) ratio = tier.path("ratioPpm").asInt();
         }
-        var xp = new Fraction(Progression.totalArtXp(), PPM).mul(ratio);
+        var xp = new Fraction(Progression.totalArtXp(r.c), PPM).mul(ratio);
         var start = new GameState.Progress();
-        level(start, xp, true, false, false);
+        r.artExperience(start, xp);
         return new Inheritance(ratio, xp, start);
     }
 
@@ -114,7 +114,7 @@ final class Methods {
                 row.put("insight", Map.of("stat", effect.path("stat").asText(), "bonusPpm", effect.path("bonusPpm").asInt(),
                         "active", learned && level == 10));
                 var inherited = learned ? null : inheritance(def, req);
-                if (inherited != null) row.put("inheritance", inherited.preview());
+                if (inherited != null) row.put("inheritance", inherited.preview(r.c));
             }
             row.put("effectPpm", preview.methodBonus(level));
             row.put("nextEffectPpm", preview.methodBonus(next));

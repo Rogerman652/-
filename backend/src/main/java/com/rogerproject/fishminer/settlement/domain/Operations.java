@@ -50,7 +50,12 @@ final class Operations {
         long n = quantity(args);
         if (st.slot != null) throw rejected("不能直接使用已装备物品");
         var item = r.item(st.itemCode);
-        if ("聚灵丹".equals(st.itemCode)) {
+        if ("悟道果".equals(st.itemCode) && r.c.has("artXp")) {
+            var balance = s.studyBoostMs.add(new Fraction(item.path("durationMs").asLong()).mul(n));
+            if (balance.compareTo(new Fraction(Long.MAX_VALUE)) > 0) throw invalid();
+            r.remove(st, n);
+            s.studyBoostMs = balance;
+        } else if ("聚灵丹".equals(st.itemCode)) {
             if (r.c.has("growth")) {
                 new Growth(r).take(st, n);
                 return;

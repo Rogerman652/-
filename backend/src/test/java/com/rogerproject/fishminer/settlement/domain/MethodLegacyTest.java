@@ -34,16 +34,18 @@ class MethodLegacyTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"3,50000,22.5,2,12.5", "4,50000,22.5,2,12.5", "5,100000,45,3,15",
-            "6,100000,45,3,15", "7,200000,90,4,30", "9,200000,90,4,30", "10,300000,135,5,35"})
-    void allSixLinesUseTheHighestTierOnce(int level, int ratio, String xp, int start, String remainder) {
+    @CsvSource({"3,50000,22.5,2,12.5,false", "4,50000,22.5,2,12.5,false", "5,100000,45,3,15,false",
+            "6,100000,45,3,15,false", "7,200000,90,4,30,false", "9,200000,90,4,30,false", "10,300000,135,5,35,false",
+            "3,50000,28.5,2,18.5,true", "5,100000,57,3,27,true", "7,200000,114,5,14,true", "10,300000,171,6,21,true"})
+    void allSixLinesUseTheHighestTierOnce(int level, int ratio, String xp, int start, String remainder, boolean plateau) {
+        if (plateau) assertTrue(engine.advance(s, CONFIG.releases().lastKey()));
         s.stageIndex = 4;
-        var rules = new Rules(s, config, draw);
+        var rules = new Rules(s, CONFIG.version(s.configVersion), draw);
         var lines = Map.of("赤炎诀","烈焰诀", "铁壁诀","玄岩诀", "青木诀","枯木回春诀",
                 "轻风诀","御风诀", "引雷诀","奔雷诀", "聚元诀","混元诀");
         lines.forEach((pre, name) -> {
             setLevel(s, pre, level);
-            config.path("arts").path(name).path("inputs").properties()
+            rules.c.path("arts").path(name).path("inputs").properties()
                     .forEach(i -> rules.give(i.getKey(), i.getValue().asLong(), 0, false));
         });
         var preview = catalog(s);

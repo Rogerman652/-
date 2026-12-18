@@ -34,3 +34,17 @@ it('compares additional hides and actual core probabilities without editing the 
   expect(rows).toContainEqual({ key: '一阶魔核 / 时', before: '18', after: '36' })
   expect(s.inventory[0].quantity).toBe('1')
 })
+
+it('excludes a different target’s locked round and counts independent hides on ore hunts', () => {
+  const activity: Activity = {
+    type: 'HUNTING', targetCode: '灰狼', activityId: 'a', startedAtMs: 0, gains: {},
+    roundNo: '0', huntRound: plan, periodMs: 20000, progressPpm: 500000, combat: null,
+  }
+  const iron = { ...plan, costCenti: 1000, periodMs: 45000, drops: { 铁矿石: 420000 } }
+  const wind = { ...iron, extraHidePpm: 500000 }
+  const active = { ...s, activity }
+  expect(forecast(active, wind, 0, '噬铁兽')).toMatchObject({ rounds: '10', time: '00:07:30' })
+  expect(huntComparison(active, iron, wind, '噬铁兽')).toContainEqual({
+    key: '魔兽皮 / 时', before: '0', after: '40',
+  })
+})

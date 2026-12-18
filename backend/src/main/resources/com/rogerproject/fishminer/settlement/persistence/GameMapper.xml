@@ -9,7 +9,7 @@
     </sql>
     <sql id="breakthroughTarget">
         CASE WHEN c.stage_id::int BETWEEN 0 AND 2 THEN '斗者'
-             WHEN c.stage_id::int BETWEEN 3 AND 5 AND c.config_version IN ('test-v6','test-v7') THEN '斗师' END
+             WHEN c.stage_id::int BETWEEN 3 AND 5 AND c.config_version IN ('test-v6','test-v7','test-v8') THEN '斗师' END
     </sql>
     <sql id="attempt">
         jsonb_build_object('attemptId',attempt_id,'targetRealm',target_id,'fingerprint',fingerprint,'pillCode',pill_id,
@@ -40,12 +40,15 @@
             'pendingResume',a.pending_resume,
             'defaultActivity',CASE WHEN a.default_kind IS NOT NULL THEN
                 jsonb_build_object('type',a.default_kind,'targetCode',a.default_target_id) END,
+            'studyBoostMs',jsonb_build_object('num',a.study_boost_ms_num,'den',a.study_boost_ms_den),
             'supplyCenti',COALESCE((a.payload->>'supplyCenti')::bigint,0),
             'slotEnhancements',COALESCE(a.payload->'slotEnhancements','{}'::jsonb),
             'power',COALESCE(a.payload->'power','{"num":0,"den":1}'::jsonb),
             'toxicity',COALESCE(a.payload->'toxicity','{"num":0,"den":1}'::jsonb),
             'activity',CASE WHEN a.activity_id IS NOT NULL THEN
                 (a.payload - 'format' - 'supplyCenti' - 'power' - 'toxicity' - 'slotEnhancements') || jsonb_build_object(
+                    'huntRound',(a.payload->'huntRound') || jsonb_build_object(
+                        'methodCode',a.hunt_method_code,'skillCode',a.hunt_skill_code),
                     'seed',a.rng_state->'seed','algorithmVersion',a.rng_state->'algorithmVersion',
                     'type',a.kind, 'targetCode',a.target_id, 'activityId',a.activity_id,
                     'startedAtMs',(extract(epoch FROM a.started_at)*1000)::bigint,
@@ -104,7 +107,8 @@
     <insert id="saveActivity">
         INSERT INTO activity_state
             (world_id,character_id,activity_id,kind,target_id,started_at,progress_num,progress_den,round_no,event_no,
-             rng_state,payload,default_kind,default_target_id,settled_at,catchup_target_at,last_completed_at,
+             rng_state,study_boost_ms_num,study_boost_ms_den,hunt_method_code,hunt_skill_code,
+             payload,default_kind,default_target_id,settled_at,catchup_target_at,last_completed_at,
              offline_from_at,offline_to_at,pending_resume)
         VALUES (<include refid="owner"/>,
             <choose>
@@ -116,6 +120,8 @@
                 </when>
                 <otherwise>NULL,'IDLE',NULL,NULL,0,1,0,0,NULL,</otherwise>
             </choose>
+            #{s.studyBoostMs.num},#{s.studyBoostMs.den},
+            #{s.activity.huntRound.methodCode},#{s.activity.huntRound.skillCode},
             #{payload}::jsonb,#{s.defaultActivity.type},#{s.defaultActivity.targetCode},
             timestamptz 'epoch' + #{s.settledAtMs} * interval '1 ms',
             timestamptz 'epoch' + #{s.catchupTargetAtMs}::bigint * interval '1 ms',
@@ -125,6 +131,8 @@
         ON CONFLICT (world_id,character_id) DO UPDATE SET
             activity_id=excluded.activity_id,kind=excluded.kind,target_id=excluded.target_id,
             started_at=excluded.started_at,progress_num=excluded.progress_num,progress_den=excluded.progress_den,
+            study_boost_ms_num=excluded.study_boost_ms_num,study_boost_ms_den=excluded.study_boost_ms_den,
+            hunt_method_code=excluded.hunt_method_code,hunt_skill_code=excluded.hunt_skill_code,
             round_no=excluded.round_no,event_no=excluded.event_no,rng_state=excluded.rng_state,payload=excluded.payload,
             default_kind=excluded.default_kind,default_target_id=excluded.default_target_id,settled_at=excluded.settled_at,
             catchup_target_at=excluded.catchup_target_at,last_completed_at=excluded.last_completed_at,
